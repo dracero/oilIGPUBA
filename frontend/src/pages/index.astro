@@ -5,6 +5,7 @@ import MapViewer from '../components/MapViewer.astro';
 import AgentMonitor from '../components/AgentMonitor.astro';
 import VerdictPanel from '../components/VerdictPanel.astro';
 import TopoStudyPanel from '../components/TopoStudyPanel.astro';
+import ExplorationPanel from '../components/ExplorationPanel.astro';
 ---
 
 <Layout title="petroIGPUBA Satelital | Prefactibilidad Oil & Gas, Locaciones, Ductos y HSE">
@@ -23,6 +24,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
     </main>
 
     <TopoStudyPanel />
+    <ExplorationPanel />
 
     <footer class="main-footer">
       <div class="footer-content">
@@ -53,6 +55,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
     let contourGroup = null;
     let flowGroup = null;
     let zonesGroup = null;
+    let wellsGroup = null;
     let transectGroup = null;
     let graticuleGroup = null;
     let measureGroup = null;
@@ -82,6 +85,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
     const layerFlowCheckbox = document.getElementById('layer-flow');
     const layerWaterMaskCheckbox = document.getElementById('layer-water-mask');
     const layerZonesCheckbox = document.getElementById('layer-zones');
+    const layerWellsCheckbox = document.getElementById('layer-public-wells');
     const layerTransectCheckbox = document.getElementById('layer-transect');
     const layerGraticuleCheckbox = document.getElementById('layer-graticule');
     const layerJrcCheckbox = document.getElementById('layer-jrc');
@@ -169,6 +173,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
       });
 
       zonesGroup = L.layerGroup();
+      wellsGroup = L.layerGroup().addTo(map);
       waterMaskGroup = L.layerGroup().addTo(map);
       contourGroup = L.layerGroup().addTo(map);
       flowGroup = L.layerGroup().addTo(map);
@@ -208,6 +213,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
       layerFlowCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(flowGroup) : map.removeLayer(flowGroup));
       layerWaterMaskCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(waterMaskGroup) : map.removeLayer(waterMaskGroup));
       layerZonesCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(zonesGroup) : map.removeLayer(zonesGroup));
+      layerWellsCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(wellsGroup) : map.removeLayer(wellsGroup));
       layerTransectCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(transectGroup) : map.removeLayer(transectGroup));
       layerGraticuleCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(graticuleGroup) : map.removeLayer(graticuleGroup));
       layerJrcCheckbox?.addEventListener('change', (e) => { if (jrcLayer) e.target.checked ? map.addLayer(jrcLayer) : map.removeLayer(jrcLayer); });
@@ -833,6 +839,146 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
       }
     }
 
+    function updateExplorationPanel(exp) {
+      if (wellsGroup) wellsGroup.clearLayers();
+      if (!exp) return;
+
+      const overallBadge = document.getElementById('exp-overall-badge');
+      if (overallBadge) {
+        overallBadge.textContent = exp.screening_label || 'Sin datos';
+        overallBadge.className = exp.screening_level === 'indicio_contexto_alto'
+          ? 'badge badge-success'
+          : (exp.screening_level === 'offshore_sar_activo' || exp.screening_level === 'indicio_moderado'
+            ? 'badge badge-warning'
+            : 'badge badge-hydro');
+      }
+      const discEl = document.getElementById('exp-disclaimer-box');
+      if (discEl && exp.disclaimer) {
+        discEl.innerHTML = `<strong>⚠️ Alcance Exploratorio:</strong> ${exp.disclaimer}`;
+      }
+
+      // 1. Datos Públicos Oficiales Secretaría de Energía AR
+      const pe = exp.public_energy || {};
+      const wfsBadge = document.getElementById('exp-wfs-badge');
+      if (wfsBadge) {
+        wfsBadge.textContent = pe.source_status === 'online_wfs'
+          ? 'WFS En Vivo'
+          : (pe.source_status === 'outside_argentina' ? 'Fuera de AR' : 'Perfil Cuenca');
+        wfsBadge.className = `exp-mini-badge ${pe.source_status === 'online_wfs' ? 'ok' : (pe.source_status === 'outside_argentina' ? 'muted' : 'warn')}`;
+      }
+      document.getElementById('exp-basin').textContent = pe.official_basin || '--';
+      document.getElementById('exp-source-rock').textContent = pe.source_rock || '--';
+      document.getElementById('exp-resource').textContent = pe.typical_resource || '--';
+      document.getElementById('exp-wells-count').textContent = pe.nearby_wells_count > 0
+        ? `${pe.nearby_wells_count} (más cerc. ${pe.nearest_well_km} km)`
+        : (pe.source_status === 'online_wfs' ? '0 en 15 km' : 'No disp. (offline/WFS)');
+
+      const formChips = document.getElementById('exp-formations-chips');
+      if (formChips) {
+        formChips.innerHTML = (pe.target_formations || []).map(f => `<span class="exp-chip">${f}</span>`).join('');
+      }
+      const concBox = document.getElementById('exp-concessions-box');
+      if (concBox) {
+        const concs = pe.concessions || [];
+        concBox.innerHTML = concs.length > 0
+          ? `<strong>Áreas/Concesiones:</strong> ${concs.map(c => `${c.name} (${c.operator})`).join(' · ')}`
+          : '';
+      }
+      const wellsBody = document.getElementById('exp-wells-tbody');
+      if (wellsBody) {
+        const wells = pe.nearby_wells || [];
+        if (wells.length === 0) {
+          wellsBody.innerHTML = `<tr><td colspan="5" class="exp-empty">${pe.source_label || 'Sin pozos retornados.'}</td></tr>`;
+        } else {
+          wellsBody.innerHTML = wells.map(w => `
+            <tr>
+              <td>${w.name}</td>
+              <td>${w.operator}</td>
+              <td>${w.depth_m ? `${Math.round(w.depth_m)} m` : '--'}</td>
+              <td>${w.well_type}</td>
+              <td>${Number(w.distance_km).toFixed(2)} km</td>
+            </tr>
+          `).join('');
+        }
+      }
+      if (wellsGroup && Array.isArray(pe.nearby_wells)) {
+        pe.nearby_wells.forEach(w => {
+          const mk = L.circleMarker([w.lat, w.lon], {
+            radius: 5,
+            color: '#f59e0b',
+            weight: 1.5,
+            fillColor: '#fbbf24',
+            fillOpacity: 0.88,
+          });
+          mk.bindPopup(
+            `<strong>🛢️ ${w.name}</strong><br/>` +
+            `Operadora: ${w.operator}<br/>` +
+            `Yacimiento: ${w.field_name}<br/>` +
+            `Tipo: ${w.well_type} · Estado: ${w.status}<br/>` +
+            `Prof.: ${w.depth_m ? `${Math.round(w.depth_m)} m` : 's/d'} · Dist.: ${w.distance_km} km`
+          );
+          wellsGroup.addLayer(mk);
+        });
+      }
+      const pLink = document.getElementById('exp-portal-link');
+      const vLink = document.getElementById('exp-visor-link');
+      if (pLink && pe.portal_url) pLink.href = pe.portal_url;
+      if (vLink && pe.visor_url) vLink.href = pe.visor_url;
+
+      // 2. Índices Geológicos Superficiales Sentinel-2 + DEM
+      const gi = exp.geological_indices || {};
+      const spBadge = document.getElementById('exp-spectral-badge');
+      if (spBadge) {
+        spBadge.textContent = gi.spectral_validity === 'valido'
+          ? 'Válido'
+          : (gi.spectral_validity === 'parcial_vegetado' ? 'Parcial (Veget.)' : 'No aplicable');
+        spBadge.className = `exp-mini-badge ${gi.spectral_validity === 'valido' ? 'ok' : (gi.spectral_validity === 'parcial_vegetado' ? 'warn' : 'muted')}`;
+      }
+      document.getElementById('exp-spectral-note').textContent = gi.validity_note || '--';
+      document.getElementById('exp-clay-val').textContent = Number(gi.clay_alteration_b11_b12 ?? 0).toFixed(2);
+      document.getElementById('exp-clay-lbl').textContent = gi.clay_label || '--';
+      document.getElementById('exp-iron-val').textContent = Number(gi.iron_oxide_b04_b02 ?? 0).toFixed(2);
+      document.getElementById('exp-iron-lbl').textContent = gi.iron_oxide_label || '--';
+      document.getElementById('exp-ferrous-val').textContent = Number(gi.ferrous_mineral_b11_b08 ?? 0).toFixed(2);
+      document.getElementById('exp-ferrous-lbl').textContent = gi.ferrous_label || '--';
+      document.getElementById('exp-ndre-val').textContent = Number(gi.ndre_vegetation_stress ?? 0).toFixed(3);
+      document.getElementById('exp-ndre-lbl').textContent = gi.vegetation_stress_label || '--';
+      document.getElementById('exp-struct-val').textContent = Number(gi.structural_coherence ?? 0).toFixed(2);
+      document.getElementById('exp-struct-lbl').textContent = gi.structural_label || '--';
+
+      // 3. Oil Seeps Offshore Sentinel-1 SAR
+      const sar = exp.offshore_sar || {};
+      const sarBadge = document.getElementById('exp-sar-badge');
+      if (sarBadge) {
+        sarBadge.textContent = !sar.applicable
+          ? 'Onshore (N/A)'
+          : (sar.candidate_level === 'alto' ? 'Indicio Alto' : (sar.candidate_level === 'moderado' ? 'Moderado' : (sar.candidate_level === 'bajo' ? 'Bajo' : 'Sin anomalías')));
+        sarBadge.className = `exp-mini-badge ${!sar.applicable ? 'muted' : (sar.candidate_level === 'alto' ? 'warn' : (sar.candidate_level === 'moderado' ? 'warn' : 'ok'))}`;
+      }
+      document.getElementById('exp-sar-scenes').textContent = sar.applicable ? String(sar.scenes_analyzed ?? 0) : 'N/A';
+      document.getElementById('exp-sar-dark').textContent = sar.applicable ? String(sar.dark_spot_count ?? 0) : 'N/A';
+      document.getElementById('exp-sar-rec').textContent = sar.applicable ? `${Number(sar.recurrence_pct ?? 0).toFixed(0)}%` : 'N/A';
+      document.getElementById('exp-sar-vv').textContent = (sar.applicable && sar.min_vv_db != null)
+        ? `${sar.min_vv_db} / ${sar.mean_vv_db}`
+        : '--';
+      document.getElementById('exp-sar-summary').textContent = sar.summary || '--';
+      const obsList = document.getElementById('exp-sar-obs-list');
+      if (obsList) {
+        const obs = sar.observations || [];
+        if (obs.length === 0) {
+          obsList.innerHTML = `<span class="exp-empty-inline">${sar.applicable ? 'Sin escenas multi-temporales retornadas.' : 'No aplicable en tierra firme.'}</span>`;
+        } else {
+          obsList.innerHTML = obs.map(o => `
+            <div class="obs-row ${o.is_dark_spot ? 'dark' : ''}">
+              <span>${o.date}</span>
+              <span>${Number(o.vv_db).toFixed(1)} dB</span>
+              <span>${o.is_dark_spot ? '⚠ Oscura' : 'Normal'}</span>
+            </div>
+          `).join('');
+        }
+      }
+    }
+
     async function runAnalysis() {
       const lat = parseFloat(inputLat.value);
       const lon = parseFloat(inputLon.value);
@@ -865,6 +1011,7 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
         updateStacTileLayers(data.geospatial.tile_layers);
         renderTopographicMapOverlays(data.geospatial.topography, data.geospatial);
         updateTopoStudySection(data);
+        updateExplorationPanel(data.geospatial.exploration);
 
         const gSat = data.geospatial;
         const geom = gSat.topography.geomorphology;
@@ -994,9 +1141,20 @@ import TopoStudyPanel from '../components/TopoStudyPanel.astro';
         `Constructibilidad: ${v.clase_constructibilidad_label} | Score: ${v.score_constructibilidad}/100 | Índice HSE: ${v.indice_viabilidad_hse}/100`,
         `Alertas HSE:\n${hseText}`,
         `Dictamen: ${v.dictamen_ejecutivo}`
-      ].join('\n');
+      ];
+      const exp = gSat.exploration;
+      if (exp) {
+        text.push(
+          ``,
+          `--- SCREENING EXPLORATORIO INDIRECTO (NO CONFIRMA RESERVAS) ---`,
+          `Nivel: ${exp.screening_label}`,
+          `Sec. Energía AR (${exp.public_energy.source_status}): ${exp.public_energy.nearby_wells_count} pozos en 15 km | Roca madre: ${exp.public_energy.source_rock}`,
+          `Índices Geológicos (${exp.geological_indices.spectral_validity}): Arcillas B11/B12=${exp.geological_indices.clay_alteration_b11_b12} | Óx.Fe B04/B02=${exp.geological_indices.iron_oxide_b04_b02} | Ferrosos B11/B08=${exp.geological_indices.ferrous_mineral_b11_b08} | NDRE=${exp.geological_indices.ndre_vegetation_stress} | Coh. DEM=${exp.geological_indices.structural_coherence}`,
+          `Oil Seeps Offshore SAR: ${exp.offshore_sar.candidate_label} (${exp.offshore_sar.dark_spot_count}/${exp.offshore_sar.scenes_analyzed} escenas)`
+        );
+      }
 
-      navigator.clipboard.writeText(text).then(() => alert("¡Informe Oil & Gas copiado al portapapeles!"));
+      navigator.clipboard.writeText(text.join('\n')).then(() => alert("¡Informe Oil & Gas copiado al portapapeles!"));
     });
 
     // Exportar GeoJSON

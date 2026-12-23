@@ -8,8 +8,12 @@ Plataforma Full-Stack para **screening y prefactibilidad de superficie** en proy
   - Copernicus DEM GLO-30 (malla altimétrica local 17×17, curvas de nivel *Marching Squares*, vectores de escurrimiento D8).
   - JRC Global Surface Water (recurrencia histórica de agua >35 años).
   - ESA WorldCover 10m (cobertura real, cuerpos de agua, humedales, bosques, áreas urbanas).
-  - Sentinel-2 L2A (NDVI, NDWI, MNDWI, **NDBI** y **ratio SWIR B11/B12**).
-  - Sentinel-1 RTC (retrodispersión radar SAR VV en dB).
+  - Sentinel-2 L2A (`B02`, `B03`, `B04`, `B05`, `B08`, `B11`, `B12`: `NDVI`, `NDWI`, `MNDWI`, `NDBI`, **SWIR B11/B12**, **B04/B02**, **B11/B08** y `NDRE`).
+  - Sentinel-1 RTC (retrodispersión radar SAR VV en dB y serie multi-temporal hasta 6 fechas).
+- **Screening Exploratorio Preliminar (indicios indirectos, no confirma reservas):**
+  - **Datos Públicos Oficiales (Secretaría de Energía de Argentina · WFS):** pozos históricos cercanos (15 km), concesiones/permisos, roca madre y formaciones objetivo por cuenca.
+  - **Índices Geológicos Superficiales (VNIR/SWIR + DEM):** alteración de arcillas (`B11/B12`), óxidos de hierro/blanqueamiento (`B04/B02`), ferrosos (`B11/B08`), estrés vegetal (`NDRE`) y coherencia estructural direccional del DEM (con guardrail de validez espectral en agua/urbano/nieve/vegetación densa).
+  - **Detección Multi-Temporal de *Oil Seeps* Offshore (Sentinel-1 SAR):** análisis de recurrencia de manchas oscuras (`≤ −19 dB`) en hasta 6 fechas recientes sobre áreas marinas/costeras.
 - **Motor geotécnico y movimiento de suelos (*Cut & Fill*):**
   - Pendiente media/máxima, rugosidad (`TRI`), `TWI`, `TPI`, factor erosivo `USLE LS`, orientación (`Aspect`) y profundidad estimada de napa freática.
   - Estimación preliminar de **corte/relleno (`m³`)** para un pad estándar de `120 × 120 m` (`14.400 m²`).
@@ -67,8 +71,9 @@ El modelo digital de elevación utilizado es **Copernicus DEM GLO-30** (`cop-dem
 | `cop-dem-glo-30` | ~30 m (COG, EGM2008) | `data` (grilla `17×17` `.npy` + tiles PNG) | Altitud, pendientes, curvas de nivel, D8, *Cut & Fill* y perfiles |
 | `esa-worldcover` | 10 m (v200 2021) | `map` (grilla `33×33` `.npy`, punto e histograma categórico) | Cobertura real (agua, humedales, bosque, urbano, suelo desnudo) |
 | `jrc-gsw` | ~30 m (histórico >35 años) | `occurrence` (`33×33` `.npy` + tiles PNG), `seasonality` | Recurrencia histórica de agua y estacionalidad hídrica |
-| `sentinel-2-l2a` | 10–20 m (óptico) | `B03`, `B04`, `B08`, `B11`, `B12` (punto) | `NDVI`, `NDWI`, `MNDWI`, `NDBI`, ratio `SWIR B11/B12` y detección agua/nieve |
-| `sentinel-1-rtc` | Radar SAR (RTC) | `vv` (punto en dB) | Retrodispersión radar VV (rugosidad/humedad superficial) |
+| `sentinel-2-l2a` | 10–20 m (óptico) | `B02`, `B03`, `B04`, `B05`, `B08`, `B11`, `B12` (punto) | `NDVI`, `NDWI`, `MNDWI`, `NDBI`, `SWIR B11/B12`, `B04/B02`, `B11/B08`, `NDRE` y detección agua/nieve |
+| `sentinel-1-rtc` | Radar SAR (RTC) | `vv` (punto en dB, hasta 6 fechas) | Retrodispersión radar VV y detección multi-temporal de *oil seeps* offshore |
+| Sec. de Energía AR (WFS) | OGC WFS (`sig.energia.gob.ar`) | Pozos, concesiones y cuencas (`GetFeature`) | Contexto petrolero oficial argentino (pozos cercanos y áreas) |
 | Nominatim (OSM) | Vectorial / Toponimia | `reverse?format=jsonv2` (`timeout=2.2s`) | Nombre real de localidad/región y detección costa/tierra firme |
 
 ### Tolerancia a fallos y servidor propio
@@ -85,6 +90,11 @@ Definidas y leídas desde `backend/src/config.py`:
 | --- | --- | --- |
 | `PLANETARY_STAC_URL` | `https://planetarycomputer.microsoft.com/api/stac/v1` | URL base del catálogo STAC |
 | `PLANETARY_DATA_URL` | `https://planetarycomputer.microsoft.com/api/data/v1` | URL base del servidor raster TiTiler (grillas `.npy` y tiles PNG) |
+| `ENERGIA_WFS_URL` | `https://sig.energia.gob.ar/wfsenergia` | Endpoint WFS oficial de la Secretaría de Energía de Argentina |
+| `ENERGIA_WFS_TIMEOUT_SEC` | `3.5` | Timeout en segundos para consultas WFS oficiales |
+| `ENERGIA_WFS_WELLS_LAYER` | *(auto-descubierta)* | Override opcional del `typeName` de pozos WFS |
+| `ENERGIA_WFS_CONCESSIONS_LAYER` | *(auto-descubierta)* | Override opcional del `typeName` de concesiones/áreas WFS |
+| `ENERGIA_WFS_BASINS_LAYER` | *(auto-descubierta)* | Override opcional del `typeName` de cuencas WFS |
 | `GEMINI_API_KEY` | *(requerida para inferencia remota)* | Una o varias claves Gemini/Google separadas por coma (`GEMINI_API_KEYS`, `GOOGLE_API_KEY` y `*_1`, `*_2` también soportadas) |
 | `GEMINI_MODEL` | `gemini-3.6-flash` | Modelo principal de Gemini Decision |
 | `GEMINI_FALLBACK_MODELS` | `gemini-2.5-flash,gemini-2.5-flash-lite` | Modelos de respaldo para failover rápido ante `503` o timeout |

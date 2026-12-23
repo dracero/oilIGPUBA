@@ -1,0 +1,427 @@
+---
+---
+
+<section class="exploration-panel glass-panel" id="exploration-section">
+  <div class="exp-header">
+    <div class="exp-title-wrap">
+      <div class="exp-icon">🛰️</div>
+      <div>
+        <h2 class="exp-main-title">Screening Exploratorio Preliminar (Subsuelo Indirecto + Datos Públicos)</h2>
+        <p class="exp-subtitle">
+          Cruce oficial con Secretaría de Energía AR, anomalías espectrales Sentinel-2 (VNIR/SWIR + DEM) y detección multi-temporal de <em>oil seeps</em> offshore (Sentinel-1 SAR)
+        </p>
+      </div>
+    </div>
+    <span class="badge badge-warning" id="exp-overall-badge">Esperando evaluación</span>
+  </div>
+
+  <div class="exp-disclaimer" id="exp-disclaimer-box">
+    <strong>⚠️ Alcance Exploratorio:</strong> Screening indirecto basado en superficie y registros públicos. <strong>NO confirma existencia de petróleo/gas ni reservas comerciales</strong>; no sustituye sísmica 2D/3D, perfiles de pozo ni geoquímica de subsuelo.
+  </div>
+
+  <div class="exp-grid">
+    <!-- Tarjeta 1: Datos Públicos Oficiales Secretaría de Energía AR -->
+    <div class="exp-card">
+      <div class="exp-card-head">
+        <h3 class="exp-card-title">🏛️ Datos Públicos · Sec. de Energía AR</h3>
+        <span class="exp-mini-badge" id="exp-wfs-badge">WFS pendiente</span>
+      </div>
+      <div class="exp-kv-list">
+        <div class="exp-kv"><span>Cuenca Oficial:</span> <strong id="exp-basin">--</strong></div>
+        <div class="exp-kv"><span>Roca Madre:</span> <strong id="exp-source-rock">--</strong></div>
+        <div class="exp-kv"><span>Recurso Típico:</span> <strong id="exp-resource">--</strong></div>
+        <div class="exp-kv"><span>Pozos Cercanos (15 km):</span> <strong id="exp-wells-count">--</strong></div>
+      </div>
+      <div class="exp-chips" id="exp-formations-chips"></div>
+      <div class="exp-concessions" id="exp-concessions-box"></div>
+      <div class="exp-table-wrap">
+        <table class="exp-table">
+          <thead>
+            <tr>
+              <th>Pozo</th>
+              <th>Operadora</th>
+              <th>Prof.</th>
+              <th>Tipo</th>
+              <th>Dist.</th>
+            </tr>
+          </thead>
+          <tbody id="exp-wells-tbody">
+            <tr><td colspan="5" class="exp-empty">Ejecuta un análisis para consultar pozos históricos cercanos...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="exp-links">
+        <a id="exp-portal-link" href="https://datos.energia.gob.ar" target="_blank" rel="noopener noreferrer">Portal datos.energia.gob.ar ↗</a>
+        <a id="exp-visor-link" href="https://sig.energia.gob.ar/visor/visorsig.php" target="_blank" rel="noopener noreferrer">Visor SIG Energía ↗</a>
+      </div>
+    </div>
+
+    <!-- Tarjeta 2: Índices Geológicos Superficiales Sentinel-2 + DEM -->
+    <div class="exp-card">
+      <div class="exp-card-head">
+        <h3 class="exp-card-title">🪨 Índices Geológicos (VNIR/SWIR + DEM)</h3>
+        <span class="exp-mini-badge" id="exp-spectral-badge">Sin datos</span>
+      </div>
+      <p class="exp-note" id="exp-spectral-note">Esperando escena Sentinel-2 L2A (bandas B02–B12) y malla Copernicus DEM.</p>
+      <div class="exp-metric-grid">
+        <div class="exp-metric">
+          <div class="em-top"><span>Arcillas (B11/B12)</span> <strong id="exp-clay-val">--</strong></div>
+          <div class="em-sub" id="exp-clay-lbl">--</div>
+        </div>
+        <div class="exp-metric">
+          <div class="em-top"><span>Óxidos Fe (B04/B02)</span> <strong id="exp-iron-val">--</strong></div>
+          <div class="em-sub" id="exp-iron-lbl">--</div>
+        </div>
+        <div class="exp-metric">
+          <div class="em-top"><span>Ferrosos (B11/B08)</span> <strong id="exp-ferrous-val">--</strong></div>
+          <div class="em-sub" id="exp-ferrous-lbl">--</div>
+        </div>
+        <div class="exp-metric">
+          <div class="em-top"><span>Estrés Veg. (NDRE)</span> <strong id="exp-ndre-val">--</strong></div>
+          <div class="em-sub" id="exp-ndre-lbl">--</div>
+        </div>
+        <div class="exp-metric full">
+          <div class="em-top"><span>Coherencia Estructural (DEM)</span> <strong id="exp-struct-val">--</strong></div>
+          <div class="em-sub" id="exp-struct-lbl">--</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tarjeta 3: Detección Multi-Temporal de Oil Seeps Offshore (Sentinel-1 SAR) -->
+    <div class="exp-card">
+      <div class="exp-card-head">
+        <h3 class="exp-card-title">🌊 <em>Oil Seeps</em> Offshore (Sentinel-1 SAR)</h3>
+        <span class="exp-mini-badge" id="exp-sar-badge">Pendiente</span>
+      </div>
+      <div class="exp-sar-kpis">
+        <div class="skpi"><span class="skpi-lbl">Escenas</span><strong id="exp-sar-scenes">--</strong></div>
+        <div class="skpi"><span class="skpi-lbl">Anomalías</span><strong id="exp-sar-dark">--</strong></div>
+        <div class="skpi"><span class="skpi-lbl">Recurrencia</span><strong id="exp-sar-rec">--</strong></div>
+        <div class="skpi"><span class="skpi-lbl">VV Mín/Med</span><strong id="exp-sar-vv">--</strong></div>
+      </div>
+      <p class="exp-note" id="exp-sar-summary">Aplicable únicamente a emplazamientos marinos / offshore (umbral ≤ −19 dB).</p>
+      <div class="exp-obs-list" id="exp-sar-obs-list">
+        <span class="exp-empty-inline">Sin observaciones SAR cargadas.</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .exploration-panel {
+    margin: 0 20px 18px 20px;
+    padding: 20px 22px;
+    border-radius: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    background: rgba(10, 15, 26, 0.88);
+  }
+
+  .exp-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .exp-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .exp-icon {
+    font-size: 1.7rem;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+  }
+
+  .exp-main-title {
+    font-size: 1.08rem;
+    font-weight: 700;
+    color: var(--text-primary, #f8fafc);
+    margin: 0;
+  }
+
+  .exp-subtitle {
+    margin: 2px 0 0 0;
+    font-size: 0.8rem;
+    color: var(--text-muted, #94a3b8);
+  }
+
+  .exp-disclaimer {
+    font-size: 0.78rem;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+    border-radius: 10px;
+    padding: 9px 12px;
+    line-height: 1.4;
+  }
+
+  .exp-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  @media (max-width: 1200px) {
+    .exp-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .exp-card {
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 12px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .exp-card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .exp-card-title {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: #e2e8f0;
+  }
+
+  .exp-mini-badge {
+    font-size: 0.68rem;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.15);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+  }
+
+  .exp-mini-badge.ok {
+    background: rgba(16, 185, 129, 0.16);
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.35);
+  }
+
+  .exp-mini-badge.warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fcd34d;
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .exp-mini-badge.muted {
+    background: rgba(100, 116, 139, 0.18);
+    color: #94a3b8;
+    border-color: rgba(100, 116, 139, 0.3);
+  }
+
+  .exp-kv-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.77rem;
+  }
+
+  .exp-kv {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    color: #94a3b8;
+  }
+
+  .exp-kv strong {
+    color: #f1f5f9;
+    text-align: right;
+    font-weight: 600;
+  }
+
+  .exp-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .exp-chip {
+    font-size: 0.68rem;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(56, 189, 248, 0.12);
+    color: #7dd3fc;
+    border: 1px solid rgba(56, 189, 248, 0.25);
+  }
+
+  .exp-concessions {
+    font-size: 0.73rem;
+    color: #cbd5e1;
+  }
+
+  .exp-table-wrap {
+    max-height: 150px;
+    overflow: auto;
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 8px;
+  }
+
+  .exp-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.71rem;
+  }
+
+  .exp-table th,
+  .exp-table td {
+    padding: 5px 6px;
+    text-align: left;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    color: #cbd5e1;
+    white-space: nowrap;
+  }
+
+  .exp-table th {
+    color: #94a3b8;
+    font-weight: 600;
+    background: rgba(15, 23, 42, 0.85);
+    position: sticky;
+    top: 0;
+  }
+
+  .exp-empty,
+  .exp-empty-inline {
+    color: #64748b;
+    font-style: italic;
+    font-size: 0.73rem;
+  }
+
+  .exp-links {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-top: auto;
+    font-size: 0.73rem;
+  }
+
+  .exp-links a {
+    color: #38bdf8;
+    text-decoration: none;
+  }
+
+  .exp-links a:hover {
+    text-decoration: underline;
+  }
+
+  .exp-note {
+    margin: 0;
+    font-size: 0.74rem;
+    color: #94a3b8;
+    line-height: 1.38;
+  }
+
+  .exp-metric-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .exp-metric {
+    background: rgba(2, 6, 23, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 8px;
+    padding: 8px 9px;
+  }
+
+  .exp-metric.full {
+    grid-column: 1 / -1;
+  }
+
+  .em-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.73rem;
+    color: #94a3b8;
+    gap: 6px;
+  }
+
+  .em-top strong {
+    color: #f8fafc;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.78rem;
+  }
+
+  .em-sub {
+    font-size: 0.68rem;
+    color: #cbd5e1;
+    margin-top: 3px;
+    line-height: 1.3;
+  }
+
+  .exp-sar-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .skpi {
+    background: rgba(2, 6, 23, 0.45);
+    border: 1px solid rgba(148, 163, 184, 0.12);
+    border-radius: 8px;
+    padding: 7px 6px;
+    text-align: center;
+  }
+
+  .skpi-lbl {
+    display: block;
+    font-size: 0.65rem;
+    color: #94a3b8;
+  }
+
+  .skpi strong {
+    font-size: 0.8rem;
+    color: #f8fafc;
+    font-family: 'JetBrains Mono', monospace;
+  }
+
+  .exp-obs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 165px;
+    overflow: auto;
+  }
+
+  .obs-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-family: 'JetBrains Mono', monospace;
+    background: rgba(2, 6, 23, 0.38);
+    border: 1px solid rgba(148, 163, 184, 0.1);
+    color: #cbd5e1;
+  }
+
+  .obs-row.dark {
+    border-color: rgba(245, 158, 11, 0.4);
+    background: rgba(245, 158, 11, 0.1);
+    color: #fde68a;
+  }
+</style>

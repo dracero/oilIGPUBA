@@ -133,6 +133,86 @@ class TopographicAnalysisData(BaseModel):
     )
 
 
+class NearbyWell(BaseModel):
+    name: str
+    operator: str = "Sin dato"
+    basin: str = "Sin dato"
+    field_name: str = "Sin dato"
+    depth_m: Optional[float] = None
+    well_type: str = "Sin dato"
+    status: str = "Sin dato"
+    resource_type: str = "Sin dato"
+    distance_km: float
+    lat: float
+    lon: float
+
+
+class ConcessionArea(BaseModel):
+    name: str
+    operator: str = "Sin dato"
+    status: str = "Sin dato"
+    basin: str = "Sin dato"
+
+
+class PublicEnergyContext(BaseModel):
+    source_status: str
+    source_label: str
+    official_basin: str
+    source_rock: str = "Sin perfil regional"
+    typical_resource: str = "Sin clasificar"
+    target_formations: List[str] = Field(default_factory=list)
+    nearby_wells_count: int = 0
+    nearest_well_km: Optional[float] = None
+    nearby_wells: List[NearbyWell] = Field(default_factory=list)
+    concessions: List[ConcessionArea] = Field(default_factory=list)
+    portal_url: str = "https://datos.energia.gob.ar"
+    visor_url: str = "https://sig.energia.gob.ar/visor/visorsig.php"
+
+
+class GeologicalAlterationIndices(BaseModel):
+    spectral_validity: str
+    validity_note: str
+    clay_alteration_b11_b12: float
+    clay_label: str
+    iron_oxide_b04_b02: float
+    iron_oxide_label: str
+    ferrous_mineral_b11_b08: float
+    ferrous_label: str
+    ndre_vegetation_stress: float
+    vegetation_stress_label: str
+    structural_coherence: float
+    structural_label: str
+
+
+class SarSeepObservation(BaseModel):
+    date: str
+    item_id: str
+    vv_db: float
+    is_dark_spot: bool
+
+
+class OffshoreSarSeepScreening(BaseModel):
+    applicable: bool
+    candidate_level: str
+    candidate_label: str
+    scenes_analyzed: int = 0
+    dark_spot_count: int = 0
+    recurrence_pct: float = 0.0
+    mean_vv_db: Optional[float] = None
+    min_vv_db: Optional[float] = None
+    summary: str
+    observations: List[SarSeepObservation] = Field(default_factory=list)
+
+
+class ExplorationScreeningData(BaseModel):
+    disclaimer: str
+    screening_level: str
+    screening_label: str
+    public_energy: PublicEnergyContext
+    geological_indices: GeologicalAlterationIndices
+    offshore_sar: OffshoreSarSeepScreening
+
+
 class GeospatialState(BaseModel):
     site_name: str
     facility_type: str = "well_pad"
@@ -169,6 +249,7 @@ class GeospatialState(BaseModel):
     stac_items_found: Dict[str, str]
     tile_layers: List[TileLayerInfo]
     topography: TopographicAnalysisData
+    exploration: Optional[ExplorationScreeningData] = None
 
 
 class GeoHazardProfile(BaseModel):

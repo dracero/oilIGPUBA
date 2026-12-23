@@ -8,6 +8,8 @@ import httpx
 
 from ..config import PLANETARY_DATA_URL, PLANETARY_STAC_URL
 from ..schemas import TileLayerInfo
+from .energia_ar_adapter import energia_ar_adapter
+from .geodesy_engine import detect_hydrocarbon_basin
 from .hydro_analyzer import (
     analyze_hydro_and_environment,
     extract_water_components,
@@ -237,6 +239,9 @@ async def _fetch_sentinel2_metrics(
             "mndwi": -0.35,
             "ndbi": 0.0,
             "swir_ratio": 1.0,
+            "iron_oxide_ratio": 1.0,
+            "ferrous_ratio": 1.0,
+            "ndre": 0.0,
             "is_bright_snow_or_cloud": False,
             "optical_water_signal": False,
         }
@@ -251,9 +256,9 @@ async def _fetch_sentinel2_metrics(
         baseline_num = 4.0
 
     vals = await _fetch_point_values(
-        client, "sentinel-2-l2a", [feat], ["B03", "B04", "B08", "B11", "B12"], lon, lat
+        client, "sentinel-2-l2a", [feat], ["B02", "B03", "B04", "B05", "B08", "B11", "B12"], lon, lat
     )
-    if not vals or all(v <= 0 or math.isnan(v) for v in vals):
+    if not vals or len(vals) < 7 or all(v <= 0 or math.isnan(v) for v in vals):
         return {
             "item_id": fid,
             "date": scene_date,
@@ -262,17 +267,23 @@ async def _fetch_sentinel2_metrics(
             "mndwi": -0.35,
             "ndbi": 0.0,
             "swir_ratio": 1.0,
+            "iron_oxide_ratio": 1.0,
+            "ferrous_ratio": 1.0,
+            "ndre": 0.0,
             "is_bright_snow_or_cloud": False,
             "optical_water_signal": False,
         }
 
     offset = 1000.0 if (baseline_num >= 4.0 and max(vals) > 1000.0 and min(vals) >= 700.0) else 0.0
-    b3, b4, b8, b11, b12 = [max(1.0, v - offset) for v in vals]
+    b2, b3, b4, b5, b8, b11, b12 = [max(1.0, v - offset) for v in vals]
     ndvi = round(max(-1.0, min(1.0, (b8 - b4) / (b8 + b4))), 3)
     ndwi = round(max(-1.0, min(1.0, (b3 - b8) / (b3 + b8))), 3)
     mndwi = round(max(-1.0, min(1.0, (b3 - b11) / (b3 + b11))), 3)
     ndbi = round(max(-1.0, min(1.0, (b11 - b8) / (b11 + b8))), 3)
     swir_ratio = round(max(0.2, min(5.0, b11 / max(1.0, b12))), 3)
+    iron_oxide_ratio = round(max(0.1, min(6.0, b4 / max(1.0, b2))), 3)
+    ferrous_ratio = round(max(0.1, min(6.0, b11 / max(1.0, b8))), 3)
+    ndre = round(max(-1.0, min(1.0, (b8 - b5) / max(1.0, b8 + b5))), 3)
     # Nieve, glaciares y nubes comparten (B03-B11)/(B03+B11) alto (NDSI == MNDWI),
     # pero presentan reflectancia alta en verde (B03) y NIR (B08), a diferencia del agua líquida.
     is_bright_snow_or_cloud = bool((b3 >= 2200.0 or b8 >= 1600.0) and mndwi >= 0.15)
@@ -291,6 +302,9 @@ async def _fetch_sentinel2_metrics(
         "mndwi": mndwi,
         "ndbi": ndbi,
         "swir_ratio": swir_ratio,
+        "iron_oxide_ratio": iron_oxide_ratio,
+        "ferrous_ratio": ferrous_ratio,
+        "ndre": ndre,
         "is_bright_snow_or_cloud": is_bright_snow_or_cloud,
         "optical_water_signal": optical_water_signal,
     }
@@ -302,24 +316,43 @@ async def _fetch_sentinel1_metrics(
     lon: float,
     bbox: List[float],
 ) -> Dict[str, Any]:
-    """Consulta retrodispersión radar SAR real de Sentinel-1 RTC (polarización VV en dB)."""
+    """Consulta retrodispersión radar SAR multi-temporal de Sentinel-1 RTC (polarización VV en dB)."""
     feats = await _search_stac_items(
         client,
         "sentinel-1-rtc",
         bbox,
-        limit=2,
+        limit=10,
         extra_body={"sortby": [{"field": "properties.datetime", "direction": "desc"}]},
     )
     if not feats:
-        return {"item_id": None, "sar_db": -12.0}
+        return {"item_id": None, "sar_db": -12.0, "sar_series": []}
 
-    feat = feats[0]
-    vals = await _fetch_point_values(client, "sentinel-1-rtc", [feat], ["vv"], lon, lat)
-    if not vals or vals[0] <= 0 or math.isnan(vals[0]):
-        return {"item_id": feat["id"], "sar_db": -12.0}
+    unique_by_date: List[Dict[str, Any]] = []
+    seen_dates = set()
+    for feat in feats:
+        dt = (feat.get("properties", {}).get("datetime") or "")[:10] or feat["id"]
+        if dt in seen_dates:
+            continue
+        seen_dates.add(dt)
+        unique_by_date.append(feat)
+        if len(unique_by_date) >= 6:
+            break
 
-    sar_db = round(max(-32.0, min(5.0, 10.0 * math.log10(max(1e-6, vals[0])))), 1)
-    return {"item_id": feat["id"], "sar_db": sar_db}
+    series_results = await asyncio.gather(
+        *[_fetch_point_values(client, "sentinel-1-rtc", [f], ["vv"], lon, lat) for f in unique_by_date],
+        return_exceptions=True,
+    )
+    sar_series: List[Dict[str, Any]] = []
+    for feat, vals in zip(unique_by_date, series_results):
+        if isinstance(vals, Exception) or not vals or vals[0] <= 0 or math.isnan(vals[0]):
+            continue
+        dt = (feat.get("properties", {}).get("datetime") or "")[:10] or "s/f"
+        vv_db = round(max(-32.0, min(5.0, 10.0 * math.log10(max(1e-6, vals[0])))), 1)
+        sar_series.append({"date": dt, "item_id": feat["id"], "vv_db": vv_db})
+
+    latest_id = sar_series[0]["item_id"] if sar_series else unique_by_date[0]["id"]
+    latest_db = sar_series[0]["vv_db"] if sar_series else -12.0
+    return {"item_id": latest_id, "sar_db": latest_db, "sar_series": sar_series}
 
 
 async def _reverse_geocode_nominatim(
@@ -386,16 +419,18 @@ async def query_planetary_stac(
 
     limits = httpx.Limits(max_connections=24, max_keepalive_connections=12)
     async with httpx.AsyncClient(timeout=12.0, limits=limits) as client:
-        # Fase 1: Búsqueda STAC concurrente + geocodificación inversa real + Sentinel-2/1
+        # Fase 1: Búsqueda STAC concurrente + geocodificación inversa real + Sentinel-2/1 + Secretaría de Energía AR
+        basin_name = detect_hydrocarbon_basin(lat, lon)
         dem_task = _search_stac_items(client, "cop-dem-glo-30", ctx_bbox, limit=4)
         jrc_task = _search_stac_items(client, "jrc-gsw", ctx_bbox, limit=4)
         wc_task = _search_stac_items(client, "esa-worldcover", ctx_bbox, limit=6)
         s2_task = _fetch_sentinel2_metrics(client, lat, lon, bbox)
         s1_task = _fetch_sentinel1_metrics(client, lat, lon, bbox)
         nom_task = _reverse_geocode_nominatim(client, lat, lon)
+        energia_task = energia_ar_adapter.query_nearby_context(client, lat, lon, basin_name)
 
-        dem_feats, jrc_feats, wc_raw_feats, s2_metrics, s1_metrics, nom_info = await asyncio.gather(
-            dem_task, jrc_task, wc_task, s2_task, s1_task, nom_task
+        dem_feats, jrc_feats, wc_raw_feats, s2_metrics, s1_metrics, nom_info, public_energy_raw = await asyncio.gather(
+            dem_task, jrc_task, wc_task, s2_task, s1_task, nom_task, energia_task
         )
         wc_feats = _select_latest_worldcover_features(wc_raw_feats)
 
@@ -624,12 +659,17 @@ async def query_planetary_stac(
         "jrc_seasonality": seasonality,
         "jrc_seasonality_months": jrc_season_m,
         "sar_backscatter_db": float(s1_metrics.get("sar_db", -12.0)),
+        "sar_series": list(s1_metrics.get("sar_series") or []),
         "sentinel2_ndwi": float(s2_metrics.get("ndwi", -0.2)),
         "sentinel2_mndwi": float(s2_metrics.get("mndwi", -0.3)),
         "sentinel2_ndvi": float(s2_metrics.get("ndvi", 0.0)),
         "sentinel2_ndbi": float(s2_metrics.get("ndbi", 0.0)),
         "sentinel2_swir_ratio": float(s2_metrics.get("swir_ratio", 1.0)),
+        "sentinel2_iron_oxide_ratio": float(s2_metrics.get("iron_oxide_ratio", 1.0)),
+        "sentinel2_ferrous_ratio": float(s2_metrics.get("ferrous_ratio", 1.0)),
+        "sentinel2_ndre": float(s2_metrics.get("ndre", 0.0)),
         "satellite_scene_date": s2_metrics.get("date"),
+        "public_energy_raw": public_energy_raw,
         "land_cover_breakdown": lc_breakdown,
         "hydro_env": hydro_env,
         "stac_items_found": stac_items,

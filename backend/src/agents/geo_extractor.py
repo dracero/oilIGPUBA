@@ -3,6 +3,7 @@ import math
 from typing import Any, Dict, Tuple
 
 from ..schemas import AnalyzeRequest, GeospatialState
+from ..services.exploration_engine import exploration_engine
 from ..services.geodesy_engine import detect_hydrocarbon_basin
 from ..services.planetary_stac import query_planetary_stac
 from ..services.topography_engine import build_topographic_analysis
@@ -41,6 +42,7 @@ class GeoExtractorAgent(BaseAnalysisAgent):
             "corte_relleno": f"{int(geom.estimated_cut_fill_m3):,} m³",
             "espectro_s2": f"NDVI {state.sentinel2_ndvi:+.2f} / SWIR {state.sentinel2_swir_ratio:.2f}",
             "jrc_agua_pct": f"{state.jrc_occurrence_pct}% ({state.jrc_seasonality})",
+            "exploracion": state.exploration.screening_label if state.exploration else "Sin datos",
         }
 
     async def _run(self, request: AnalyzeRequest) -> Tuple[GeospatialState, Dict[str, Any]]:
@@ -57,6 +59,7 @@ class GeoExtractorAgent(BaseAnalysisAgent):
             stac_data=stac_data,
             area_ha=area_ha,
         )
+        exploration_data = exploration_engine.build_screening(basin, stac_data, topo_data)
 
         slope_pct = topo_data.geomorphology.slope_pct
         slope_deg = round(math.degrees(math.atan(slope_pct / 100.0)), 2)
@@ -99,5 +102,6 @@ class GeoExtractorAgent(BaseAnalysisAgent):
             stac_items_found=stac_data["stac_items_found"],
             tile_layers=stac_data["tile_layers"],
             topography=topo_data,
+            exploration=exploration_data,
         )
         return state, self._build_highlights(basin, state)
