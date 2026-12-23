@@ -1,0 +1,17 @@
+{
+  "name": "petroigpuba-oil-gas",
+  "version": "1.0.0",
+  "private": true,
+  "description": "petroIGPUBA Satelital - Prefactibilidad de Locaciones, Ductos, Geotecnia y HSE para Oil & Gas",
+  "scripts": {
+    "dev": "npx --yes concurrently -k -n \"backend,frontend\" -c \"yellow.bold,cyan.bold\" \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "uv run --directory backend uvicorn src.main:app --host 0.0.0.0 --port 8000 --reload",
+    "dev:frontend": "npm run dev:frontend --prefix frontend",
+    "build": "npm run build --prefix frontend",
+    "preview": "npm run preview --prefix frontend",
+    "install:all": "npm install --prefix frontend && uv sync --directory backend"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

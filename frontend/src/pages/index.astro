@@ -1,0 +1,1196 @@
+---
+import Layout from '../layouts/Layout.astro';
+import Header from '../components/Header.astro';
+import MapViewer from '../components/MapViewer.astro';
+import AgentMonitor from '../components/AgentMonitor.astro';
+import VerdictPanel from '../components/VerdictPanel.astro';
+import TopoStudyPanel from '../components/TopoStudyPanel.astro';
+---
+
+<Layout title="petroIGPUBA Satelital | Prefactibilidad Oil & Gas, Locaciones, Ductos y HSE">
+  <div class="dashboard-layout">
+    <Header />
+
+    <main class="dashboard-grid">
+      <section class="grid-col map-column">
+        <MapViewer />
+      </section>
+
+      <section class="grid-col agents-column">
+        <AgentMonitor />
+        <VerdictPanel />
+      </section>
+    </main>
+
+    <TopoStudyPanel />
+
+    <footer class="main-footer">
+      <div class="footer-content">
+        <span>petroIGPUBA Satelital · Telemetría Real Copernicus DEM + ESA WorldCover + JRC + Sentinel-1/2 SWIR + OSM</span>
+        <span class="footer-links">
+          <span>Well Pads &amp; Cut/Fill</span> · <span>Trazas de Ductos &amp; D8</span> · <span>POSGAR 2007 &amp; HSE</span>
+        </span>
+      </div>
+    </footer>
+  </div>
+</Layout>
+
+<script is:inline src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script is:inline>
+  document.addEventListener('DOMContentLoaded', () => {
+    const API_BASE = 'http://localhost:8000';
+    let map = null;
+    let currentMarker = null;
+    let probeMarker = null;
+
+    let baseLayers = {};
+    let activeBaseLayerKey = 'satellite';
+    let labelsOverlayLayer = null;
+
+    let jrcLayer = null;
+    let demLayer = null;
+    let waterMaskGroup = null;
+    let contourGroup = null;
+    let flowGroup = null;
+    let zonesGroup = null;
+    let transectGroup = null;
+    let graticuleGroup = null;
+    let measureGroup = null;
+
+    let measurePoints = [];
+    let lastAnalysisData = null;
+    let activeProfileId = 'north_south';
+    let customProfileObj = null;
+    let mapInteractionMode = 'audit';
+    let transectStartLatLng = null;
+
+    let selectedLat = -38.3450;
+    let selectedLon = -68.7850;
+    let selectedName = "Añelo / Loma Campana (Vaca Muerta)";
+
+    const inputLat = document.getElementById('input-lat');
+    const inputLon = document.getElementById('input-lon');
+    const inputName = document.getElementById('input-name');
+    const inputArea = document.getElementById('input-area');
+    const selectFacility = document.getElementById('select-facility');
+    const btnAnalyze = document.getElementById('btn-analyze');
+    const systemStatus = document.getElementById('system-status');
+    const presetButtons = document.querySelectorAll('.preset-btn');
+    const mapHintBanner = document.getElementById('map-hint-banner');
+
+    const layerContoursCheckbox = document.getElementById('layer-contours');
+    const layerFlowCheckbox = document.getElementById('layer-flow');
+    const layerWaterMaskCheckbox = document.getElementById('layer-water-mask');
+    const layerZonesCheckbox = document.getElementById('layer-zones');
+    const layerTransectCheckbox = document.getElementById('layer-transect');
+    const layerGraticuleCheckbox = document.getElementById('layer-graticule');
+    const layerJrcCheckbox = document.getElementById('layer-jrc');
+    const layerDemCheckbox = document.getElementById('layer-dem');
+
+    const modeAuditBtn = document.getElementById('mode-audit-btn');
+    const modeTransectBtn = document.getElementById('mode-transect-btn');
+    const modeMeasureBtn = document.getElementById('mode-measure-btn');
+    const measureHudCard = document.getElementById('measure-hud-card');
+    const btnClearMeasure = document.getElementById('btn-clear-measure');
+    const btnCloseMeasure = document.getElementById('btn-close-measure');
+    const btnProfileFromTrace = document.getElementById('btn-profile-from-trace');
+
+    const ZONE_LABELS = {
+      plataforma_optima: "Plataforma Óptima (≤3%)",
+      explanacion_moderada: "Explanación Moderada (3–8%)",
+      aluvional_drenaje: "Cañadón / Aluvional (D8)",
+      exclusion_critica: "Exclusión Crítica (Agua / Escarpa)"
+    };
+
+    const ZONE_COLORS = {
+      plataforma_optima: "#10b981",
+      explanacion_moderada: "#f59e0b",
+      aluvional_drenaje: "#38bdf8",
+      exclusion_critica: "#ef4444"
+    };
+
+    function getPosgarFajaClient(lon) {
+      if (lon < -70.5) return 1;
+      if (lon < -67.5) return 2;
+      if (lon < -64.5) return 3;
+      if (lon < -61.5) return 4;
+      if (lon < -58.5) return 5;
+      if (lon < -55.5) return 6;
+      return 7;
+    }
+
+    function initMap() {
+      map = L.map('leaflet-map', {
+        center: [selectedLat, selectedLon],
+        zoom: 14,
+        zoomControl: true
+      });
+
+      const satLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Tiles &copy; Esri, Maxar, Earthstar Geographics',
+        maxZoom: 19
+      });
+      const topoLayer = L.tileLayer('https://tile.opentopomap.org/{z}/{x}/{y}.png', {
+        attribution: 'Map data: &copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap',
+        maxZoom: 17
+      });
+      const shadedLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Shaded_Relief/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Tiles &copy; Esri, USGS',
+        maxZoom: 15
+      });
+      const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap contributors',
+        maxZoom: 19
+      });
+
+      baseLayers = { satellite: satLayer, opentopo: topoLayer, shaded: shadedLayer, osm: osmLayer };
+      satLayer.addTo(map);
+
+      labelsOverlayLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+        attribution: '', maxZoom: 19, opacity: 0.75
+      }).addTo(map);
+
+      function setBaseMap(layerKey) {
+        if (!baseLayers[layerKey] || layerKey === activeBaseLayerKey) return;
+        map.removeLayer(baseLayers[activeBaseLayerKey]);
+        baseLayers[layerKey].addTo(map);
+        activeBaseLayerKey = layerKey;
+        if (layerKey === 'satellite' || layerKey === 'shaded') {
+          if (!map.hasLayer(labelsOverlayLayer)) labelsOverlayLayer.addTo(map);
+        } else {
+          if (map.hasLayer(labelsOverlayLayer)) map.removeLayer(labelsOverlayLayer);
+        }
+        document.querySelectorAll('.basemap-btn').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.basemap === layerKey);
+        });
+      }
+      document.querySelectorAll('.basemap-btn').forEach(btn => {
+        btn.addEventListener('click', () => setBaseMap(btn.dataset.basemap));
+      });
+
+      zonesGroup = L.layerGroup();
+      waterMaskGroup = L.layerGroup().addTo(map);
+      contourGroup = L.layerGroup().addTo(map);
+      flowGroup = L.layerGroup().addTo(map);
+      transectGroup = L.layerGroup().addTo(map);
+      graticuleGroup = L.layerGroup().addTo(map);
+      measureGroup = L.layerGroup().addTo(map);
+
+      const siteIcon = L.divIcon({
+        className: 'custom-site-pin',
+        html: `<div style="background:#f59e0b; width:20px; height:20px; border-radius:50%; border:3px solid #ffffff; box-shadow:0 0 14px #f59e0b;"></div>`,
+        iconSize: [20, 20], iconAnchor: [10, 10]
+      });
+      currentMarker = L.marker([selectedLat, selectedLon], { icon: siteIcon }).addTo(map);
+      currentMarker.bindPopup(`<b>${selectedName}</b><br>Lat: ${selectedLat}<br>Lon: ${selectedLon}`);
+
+      const probeIcon = L.divIcon({
+        className: 'custom-probe-pin',
+        html: `<div style="background:#38bdf8; width:14px; height:14px; border-radius:50%; border:2px solid #ffffff; box-shadow:0 0 12px #38bdf8;"></div>`,
+        iconSize: [14, 14], iconAnchor: [7, 7]
+      });
+      probeMarker = L.marker([selectedLat, selectedLon], { icon: probeIcon, zIndexOffset: 1000 });
+
+      map.on('click', (e) => {
+        const lat = parseFloat(e.latlng.lat.toFixed(5));
+        const lon = parseFloat(e.latlng.lng.toFixed(5));
+        if (mapInteractionMode === 'measure') {
+          handleMeasureMapClick(lat, lon);
+        } else if (mapInteractionMode === 'transect' && lastAnalysisData) {
+          handleTransectMapClick(lat, lon);
+        } else {
+          setCoordinates(lat, lon, `Sitio (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
+          runAnalysis();
+        }
+      });
+
+      layerContoursCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(contourGroup) : map.removeLayer(contourGroup));
+      layerFlowCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(flowGroup) : map.removeLayer(flowGroup));
+      layerWaterMaskCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(waterMaskGroup) : map.removeLayer(waterMaskGroup));
+      layerZonesCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(zonesGroup) : map.removeLayer(zonesGroup));
+      layerTransectCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(transectGroup) : map.removeLayer(transectGroup));
+      layerGraticuleCheckbox?.addEventListener('change', (e) => e.target.checked ? map.addLayer(graticuleGroup) : map.removeLayer(graticuleGroup));
+      layerJrcCheckbox?.addEventListener('change', (e) => { if (jrcLayer) e.target.checked ? map.addLayer(jrcLayer) : map.removeLayer(jrcLayer); });
+      layerDemCheckbox?.addEventListener('change', (e) => { if (demLayer) e.target.checked ? map.addLayer(demLayer) : map.removeLayer(demLayer); });
+    }
+
+    function setMapMode(mode) {
+      mapInteractionMode = mode;
+      transectStartLatLng = null;
+
+      modeAuditBtn?.classList.toggle('active', mode === 'audit');
+      modeTransectBtn?.classList.toggle('active', mode === 'transect');
+      modeMeasureBtn?.classList.toggle('active', mode === 'measure');
+
+      if (measureHudCard) measureHudCard.style.display = mode === 'measure' ? 'flex' : 'none';
+
+      if (mapHintBanner) {
+        if (mode === 'measure') {
+          mapHintBanner.innerHTML = '📐 <b>Modo Trazar Ducto / Croquis:</b> Marca vértices en el mapa y pulsa <b>Perfil de Traza</b> para obtener el perfil longitudinal.';
+          mapHintBanner.style.borderColor = '#f59e0b';
+          mapHintBanner.style.color = '#fef3c7';
+        } else if (mode === 'transect') {
+          mapHintBanner.innerHTML = '📏 <b>Modo Perfil de Traza (A → B):</b> Haz click en el <b>Punto A</b> dentro del área DEM.';
+          mapHintBanner.style.borderColor = '#38bdf8';
+          mapHintBanner.style.color = '#e0f2fe';
+        } else {
+          mapHintBanner.innerHTML = '📍 <b>Modo Evaluar Sitio:</b> Haz click en cualquier punto del mapa para evaluar constructibilidad, riesgo aluvional y HSE.';
+          mapHintBanner.style.borderColor = 'rgba(255, 255, 255, 0.12)';
+          mapHintBanner.style.color = 'var(--text-muted)';
+        }
+      }
+    }
+
+    modeAuditBtn?.addEventListener('click', () => setMapMode('audit'));
+    modeTransectBtn?.addEventListener('click', () => setMapMode('transect'));
+    modeMeasureBtn?.addEventListener('click', () => setMapMode('measure'));
+    btnCloseMeasure?.addEventListener('click', () => setMapMode('audit'));
+    btnClearMeasure?.addEventListener('click', () => {
+      measurePoints = [];
+      measureGroup.clearLayers();
+      updateMeasureHud();
+    });
+
+    function setCoordinates(lat, lon, name) {
+      selectedLat = lat;
+      selectedLon = lon;
+      selectedName = name || `Sitio (${lat}, ${lon})`;
+      if (inputLat) inputLat.value = lat;
+      if (inputLon) inputLon.value = lon;
+      if (inputName) inputName.value = selectedName;
+      if (currentMarker && map) {
+        currentMarker.setLatLng([lat, lon]);
+        currentMarker.setPopupContent(`<b>${selectedName}</b><br>Lat: ${lat}<br>Lon: ${lon}`);
+        map.flyTo([lat, lon], 14, { duration: 1.0 });
+      }
+    }
+
+    function sampleDemGrid(topo, lat, lon) {
+      const lats = topo.grid_lats;
+      const lons = topo.grid_lons;
+      const zGrid = topo.elevation_grid;
+      const rows = lats.length, cols = lons.length;
+      const minLat = lats[0], maxLat = lats[rows - 1];
+      const minLon = lons[0], maxLon = lons[cols - 1];
+      const u = Math.max(0, Math.min(rows - 1.001, ((lat - minLat) / Math.max(1e-6, maxLat - minLat)) * (rows - 1)));
+      const v = Math.max(0, Math.min(cols - 1.001, ((lon - minLon) / Math.max(1e-6, maxLon - minLon)) * (cols - 1)));
+      const r0 = Math.floor(u), c0 = Math.floor(v);
+      const r1 = Math.min(rows - 1, r0 + 1), c1 = Math.min(cols - 1, c0 + 1);
+      const du = u - r0, dv = v - c0;
+      const z = (1 - du) * (1 - dv) * zGrid[r0][c0] +
+                (1 - du) * dv * zGrid[r0][c1] +
+                du * (1 - dv) * zGrid[r1][c0] +
+                du * dv * zGrid[r1][c1];
+      const zoneId = topo.zone_grid[Math.round(u)]?.[Math.round(v)] || 'explanacion_moderada';
+      return { elevation_m: parseFloat(z.toFixed(2)), zone_id: zoneId };
+    }
+
+    function buildProfileFromPolyline(vertices, title) {
+      const topo = lastAnalysisData?.geospatial?.topography;
+      if (!topo || vertices.length < 2) return null;
+      const zFlat = topo.elevation_grid.flat();
+      const zMean = zFlat.reduce((a, b) => a + b, 0) / zFlat.length;
+
+      const points = [];
+      let cumDist = 0, prevLat = null, prevLon = null, prevZ = null, maxLocalSlope = 0;
+      const samplesPerLeg = Math.max(4, Math.round(24 / (vertices.length - 1)));
+
+      for (let leg = 0; leg < vertices.length - 1; leg++) {
+        const ptA = vertices[leg];
+        const ptB = vertices[leg + 1];
+        const startIdx = leg === 0 ? 0 : 1;
+        for (let i = startIdx; i <= samplesPerLeg; i++) {
+          const t = i / samplesPerLeg;
+          const pLat = parseFloat((ptA.lat + t * (ptB.lat - ptA.lat)).toFixed(6));
+          const pLon = parseFloat((ptA.lon + t * (ptB.lon - ptA.lon)).toFixed(6));
+          const sampled = sampleDemGrid(topo, pLat, pLon);
+          const wtMsnm = parseFloat((topo.water_table_base_msnm + (sampled.elevation_m - zMean) * 0.35).toFixed(2));
+          const wtDepth = parseFloat(Math.max(0, sampled.elevation_m - wtMsnm).toFixed(2));
+          let localSlope = 0;
+          if (prevLat !== null) {
+            const dM = Math.hypot((pLat - prevLat) * 111000, (pLon - prevLon) * 111000 * Math.cos(pLat * Math.PI / 180));
+            cumDist += dM;
+            localSlope = parseFloat((Math.abs(sampled.elevation_m - prevZ) / Math.max(1, dM) * 100).toFixed(2));
+            maxLocalSlope = Math.max(maxLocalSlope, localSlope);
+          }
+          points.push({
+            distance_m: parseFloat(cumDist.toFixed(1)),
+            lat: pLat, lon: pLon,
+            elevation_m: sampled.elevation_m,
+            water_table_msnm: wtMsnm,
+            water_table_depth_m: wtDepth,
+            slope_local_pct: localSlope,
+            zone_id: sampled.zone_id
+          });
+          prevLat = pLat; prevLon = pLon; prevZ = sampled.elevation_m;
+        }
+      }
+
+      const elevs = points.map(p => p.elevation_m);
+      const minZ = Math.min(...elevs), maxZ = Math.max(...elevs);
+      return {
+        profile_id: 'custom_ab',
+        title,
+        total_distance_m: parseFloat(cumDist.toFixed(1)),
+        min_elevation_m: minZ,
+        max_elevation_m: maxZ,
+        relief_delta_m: parseFloat((maxZ - minZ).toFixed(2)),
+        avg_slope_pct: parseFloat(((maxZ - minZ) / Math.max(1, cumDist) * 100).toFixed(2)),
+        max_slope_pct: maxLocalSlope,
+        points
+      };
+    }
+
+    function activateCustomProfile(prof) {
+      if (!prof) return;
+      customProfileObj = prof;
+      activeProfileId = 'custom_ab';
+      document.querySelectorAll('.profile-tab').forEach(b => b.classList.toggle('active', b.dataset.profile === 'custom_ab'));
+      renderElevationProfile(customProfileObj);
+      drawActiveTransectOnMap(customProfileObj);
+      document.getElementById('topo-study-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    btnProfileFromTrace?.addEventListener('click', () => {
+      if (!lastAnalysisData || measurePoints.length < 2) {
+        alert('Traza al menos 2 vértices en el mapa para generar el perfil longitudinal de la traza.');
+        return;
+      }
+      const prof = buildProfileFromPolyline(measurePoints, `Traza Ducto / Acceso (${measurePoints.length} vértices)`);
+      activateCustomProfile(prof);
+    });
+
+    function handleTransectMapClick(lat, lon) {
+      if (!transectStartLatLng) {
+        transectStartLatLng = { lat, lon };
+        if (mapHintBanner) mapHintBanner.innerHTML = `📏 Punto A fijado (${lat.toFixed(4)}, ${lon.toFixed(4)}). Haz click en el <b>Punto B</b>.`;
+      } else {
+        const ptA = transectStartLatLng;
+        const ptB = { lat, lon };
+        transectStartLatLng = null;
+        const prof = buildProfileFromPolyline([ptA, ptB], 'Corte / Traza A → B');
+        activateCustomProfile(prof);
+        if (mapHintBanner) mapHintBanner.innerHTML = '✅ Perfil A → B generado. Puedes trazar otro corte o volver a Evaluar Sitio.';
+      }
+    }
+
+    function handleMeasureMapClick(lat, lon) {
+      const topo = lastAnalysisData?.geospatial?.topography;
+      const sampled = topo ? sampleDemGrid(topo, lat, lon) : { elevation_m: 0 };
+      const vIdx = measurePoints.length + 1;
+
+      const faja = getPosgarFajaClient(lon);
+      const lon0 = -72.0 + (faja - 1) * 3.0;
+      const dLon = (lon - lon0) * (Math.PI / 180);
+      const latRad = lat * (Math.PI / 180);
+      const xGk = Math.round(10000000 + (lat * 111132));
+      const yGk = Math.round((faja * 1000000) + 500000 + (dLon * 6378137 * Math.cos(latRad)));
+
+      measurePoints.push({ idx: vIdx, lat, lon, elevation_m: sampled.elevation_m, xGk, yGk, faja });
+
+      measureGroup.clearLayers();
+      measurePoints.forEach(p => {
+        const icon = L.divIcon({
+          className: 'measure-vertex-pin',
+          html: `<div style="background:#f59e0b; color:#0b0f17; font-size:10px; font-weight:800; width:18px; height:18px; border-radius:50%; border:2px solid #ffffff; display:flex; align-items:center; justify-content:center; box-shadow:0 0 10px #f59e0b;">${p.idx}</div>`,
+          iconSize: [18, 18], iconAnchor: [9, 9]
+        });
+        measureGroup.addLayer(L.marker([p.lat, p.lon], { icon }));
+      });
+
+      if (measurePoints.length >= 2) {
+        const coords = measurePoints.map(p => [p.lat, p.lon]);
+        measureGroup.addLayer(L.polyline(coords, { color: '#fbbf24', weight: 3, dashArray: '6, 4' }));
+        if (measurePoints.length >= 3) {
+          measureGroup.addLayer(L.polygon(coords, { color: '#f59e0b', fillColor: '#f59e0b', fillOpacity: 0.12, weight: 1 }));
+        }
+      }
+      updateMeasureHud();
+    }
+
+    function computeGeodeticLeg(p1, p2) {
+      const R = 6378137.0;
+      const dLat = (p2.lat - p1.lat) * Math.PI / 180;
+      const dLon = (p2.lon - p1.lon) * Math.PI / 180;
+      const lat1 = p1.lat * Math.PI / 180, lat2 = p2.lat * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 + Math.sin(dLon / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
+      const dist = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      const y = Math.sin(dLon) * Math.cos(lat2);
+      const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+      const brng = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+      let bearingStr = brng < 90 ? `N ${brng.toFixed(1)}° E` : (brng < 180 ? `S ${(180 - brng).toFixed(1)}° E` : (brng < 270 ? `S ${(brng - 180).toFixed(1)}° W` : `N ${(360 - brng).toFixed(1)}° W`));
+      return { dist, azimuth: brng, bearingStr };
+    }
+
+    function updateMeasureHud() {
+      const distElem = document.getElementById('mhud-dist');
+      const azimElem = document.getElementById('mhud-azim');
+      const bearElem = document.getElementById('mhud-bearing');
+      const areaElem = document.getElementById('mhud-area');
+      const tbody = document.getElementById('mhud-tbody');
+      if (!tbody) return;
+
+      if (measurePoints.length === 0) {
+        if (distElem) distElem.textContent = '0.0 m';
+        if (azimElem) azimElem.textContent = '--°';
+        if (bearElem) bearElem.textContent = '--';
+        if (areaElem) areaElem.textContent = '-- ha';
+        tbody.innerHTML = '<tr><td colspan="5" class="mhud-empty">Haz click en el mapa para trazar vértices del ducto o perímetro...</td></tr>';
+        return;
+      }
+
+      let totalDist = 0, lastAzim = 0, lastBearing = '--', rowsHtml = '';
+      for (let i = 0; i < measurePoints.length; i++) {
+        const pt = measurePoints[i];
+        let legDistStr = '--', legAzimStr = '--';
+        if (i > 0) {
+          const leg = computeGeodeticLeg(measurePoints[i - 1], pt);
+          totalDist += leg.dist;
+          lastAzim = leg.azimuth;
+          lastBearing = leg.bearingStr;
+          legDistStr = `${leg.dist.toFixed(1)} m`;
+          legAzimStr = `${leg.azimuth.toFixed(1)}° (${leg.bearingStr})`;
+        }
+        rowsHtml += `<tr><td><b>V${pt.idx}</b> (F${pt.faja})</td><td>${pt.xGk}</td><td>${pt.yGk}</td><td>${legDistStr}</td><td>${legAzimStr}</td></tr>`;
+      }
+      tbody.innerHTML = rowsHtml;
+      if (distElem) distElem.textContent = `${totalDist.toFixed(1)} m`;
+      if (azimElem) azimElem.textContent = measurePoints.length > 1 ? `${lastAzim.toFixed(1)}°` : '--°';
+      if (bearElem) bearElem.textContent = lastBearing;
+
+      if (areaElem) {
+        if (measurePoints.length >= 3) {
+          let areaM2 = 0;
+          for (let i = 0; i < measurePoints.length; i++) {
+            const j = (i + 1) % measurePoints.length;
+            areaM2 += (measurePoints[i].yGk * measurePoints[j].xGk) - (measurePoints[j].yGk * measurePoints[i].xGk);
+          }
+          areaM2 = Math.abs(areaM2) / 2.0;
+          areaElem.textContent = `${(areaM2 / 10000.0).toFixed(2)} ha (${Math.round(areaM2).toLocaleString()} m²)`;
+        } else {
+          areaElem.textContent = '-- ha';
+        }
+      }
+    }
+
+    function updateStacTileLayers(tileLayers) {
+      if (!tileLayers || !map) return;
+      tileLayers.forEach(layer => {
+        if (layer.name === 'jrc_water_occurrence') {
+          if (jrcLayer) map.removeLayer(jrcLayer);
+          jrcLayer = L.tileLayer(layer.tile_url, { opacity: 0.6, attribution: layer.attribution, maxZoom: 18 });
+          if (layerJrcCheckbox?.checked) jrcLayer.addTo(map);
+        } else if (layer.name === 'copernicus_dem') {
+          if (demLayer) map.removeLayer(demLayer);
+          demLayer = L.tileLayer(layer.tile_url, { opacity: 0.5, attribution: layer.attribution, maxZoom: 18 });
+          if (layerDemCheckbox?.checked) demLayer.addTo(map);
+        }
+      });
+    }
+
+    function renderTopographicMapOverlays(topo, geoState) {
+      if (!map || !topo) return;
+
+      if (Array.isArray(topo.terrain_zones)) {
+        topo.terrain_zones.forEach(z => {
+          if (z.zone_id && z.zone_name) ZONE_LABELS[z.zone_id] = z.zone_name;
+          if (z.zone_id && z.color_hex) ZONE_COLORS[z.zone_id] = z.color_hex;
+        });
+        const dynLegend = document.getElementById('dynamic-zone-legend');
+        if (dynLegend) {
+          dynLegend.innerHTML = topo.terrain_zones.map(z =>
+            `<div class="env-dot-row"><span class="dot" style="background:${z.color_hex};"></span><span>${z.zone_name}</span></div>`
+          ).join('');
+        }
+      }
+
+      contourGroup.clearLayers();
+      flowGroup.clearLayers();
+      zonesGroup.clearLayers();
+      if (waterMaskGroup) waterMaskGroup.clearLayers();
+
+      const lats = topo.grid_lats, lons = topo.grid_lons;
+      const zMin = topo.geomorphology.min_elevation_m, zMax = topo.geomorphology.max_elevation_m;
+      const zSpan = Math.max(0.5, zMax - zMin);
+      const dLatHalf = (lats[1] - lats[0]) * 0.5;
+      const dLonHalf = (lons[1] - lons[0]) * 0.5;
+      const waterMask = geoState?.water_mask_grid || [];
+
+      for (let r = 0; r < lats.length; r++) {
+        for (let c = 0; c < lons.length; c++) {
+          const zVal = topo.elevation_grid[r][c];
+          const zKey = topo.zone_grid[r][c];
+          const color = ZONE_COLORS[zKey] || '#f59e0b';
+          const bounds = [[lats[r] - dLatHalf, lons[c] - dLonHalf], [lats[r] + dLatHalf, lons[c] + dLonHalf]];
+          const rect = L.rectangle(bounds, { color, weight: 0.4, fillColor: color, fillOpacity: 0.35 });
+          rect.bindTooltip(`<b>${ZONE_LABELS[zKey] || zKey}</b><br>Cota: ${zVal} msnm`, { sticky: true, direction: 'top' });
+          zonesGroup.addLayer(rect);
+
+          const wmVal = waterMask[r]?.[c] || 0;
+          if (waterMaskGroup && wmVal > 0) {
+            const wColor = wmVal === 2 ? '#0ea5e9' : '#f59e0b';
+            const wLabel = wmVal === 2 ? 'Agua Superficial / Cauce / Costa (WorldCover + JRC)' : 'Humedal / Baja Portancia';
+            const wRect = L.rectangle(bounds, { color: wColor, weight: 0.4, fillColor: wColor, fillOpacity: wmVal === 2 ? 0.34 : 0.22 });
+            wRect.bindTooltip(`<b>${wLabel}</b><br>Cota: ${zVal} msnm`, { sticky: true });
+            waterMaskGroup.addLayer(wRect);
+          }
+        }
+      }
+
+      topo.contours.forEach(contour => {
+        const norm = (contour.elevation_m - zMin) / zSpan;
+        const strokeColor = norm > 0.72 ? '#34d399' : (norm > 0.42 ? '#fbbf24' : '#38bdf8');
+        contour.polylines.forEach(polyCoords => {
+          const line = L.polyline(polyCoords, {
+            color: strokeColor, weight: contour.is_major ? 2.4 : 1.3,
+            opacity: contour.is_major ? 0.92 : 0.72,
+            dashArray: contour.is_major ? null : '4, 3', smoothFactor: 1.2
+          });
+          line.bindTooltip(`Curva: <b>${contour.elevation_m} msnm</b>`, { sticky: true });
+          contourGroup.addLayer(line);
+          if (contour.is_major && polyCoords.length >= 4) {
+            const midPt = polyCoords[Math.floor(polyCoords.length / 2)];
+            const labelIcon = L.divIcon({
+              className: 'contour-label-badge',
+              html: `<span style="background:rgba(7,10,16,0.88); color:${strokeColor}; border:1px solid ${strokeColor}; padding:1px 5px; border-radius:4px; font-size:10px; font-family:monospace; font-weight:700; white-space:nowrap;">${contour.elevation_m}m</span>`,
+              iconSize: [44, 16], iconAnchor: [22, 8]
+            });
+            contourGroup.addLayer(L.marker(midPt, { icon: labelIcon, interactive: false }));
+          }
+        });
+      });
+
+      topo.flow_vectors.forEach(vec => {
+        const isChannel = vec.is_drainage_channel;
+        const vecColor = isChannel ? '#38bdf8' : '#fde68a';
+        const weight = isChannel ? 2.2 : 1.4;
+        const shaft = L.polyline([[vec.lat, vec.lon], [vec.target_lat, vec.target_lon]], { color: vecColor, weight, opacity: isChannel ? 0.92 : 0.65 });
+        const dx = vec.target_lon - vec.lon, dy = vec.target_lat - vec.lat;
+        const angle = Math.atan2(dy, dx), headLen = Math.hypot(dx, dy) * 0.35;
+        const wing1 = [vec.target_lat - headLen * Math.sin(angle - Math.PI / 6), vec.target_lon - headLen * Math.cos(angle - Math.PI / 6)];
+        const wing2 = [vec.target_lat - headLen * Math.sin(angle + Math.PI / 6), vec.target_lon - headLen * Math.cos(angle + Math.PI / 6)];
+        const arrowHead = L.polyline([wing1, [vec.target_lat, vec.target_lon], wing2], { color: vecColor, weight, opacity: isChannel ? 0.95 : 0.72 });
+        shaft.bindTooltip(isChannel ? `<b>Cañadón / Escurrimiento Concentrado</b><br>Azimut: ${vec.azimuth_deg}° | Pend: ${vec.slope_pct}%<br>Aporte: ${vec.flow_accumulation} celdas` : `<b>Flujo laminar D8</b><br>Azimut: ${vec.azimuth_deg}° | Pend: ${vec.slope_pct}%`);
+        flowGroup.addLayer(shaft);
+        flowGroup.addLayer(arrowHead);
+      });
+
+      L.rectangle([[lats[0], lons[0]], [lats[lats.length - 1], lons[lons.length - 1]]], {
+        color: 'rgba(245, 158, 11, 0.5)', weight: 1.2, dashArray: '6, 4', fill: false, interactive: false
+      }).addTo(contourGroup);
+
+      if (graticuleGroup) {
+        graticuleGroup.clearLayers();
+        const latStep = (lats[lats.length - 1] - lats[0]) / 4;
+        const lonStep = (lons[lons.length - 1] - lons[0]) / 4;
+        for (let i = 0; i <= 4; i++) {
+          const gLat = lats[0] + i * latStep;
+          graticuleGroup.addLayer(L.polyline([[gLat, lons[0]], [gLat, lons[lons.length - 1]]], { color: 'rgba(255,255,255,0.18)', weight: 0.8, dashArray: '2, 4', interactive: false }));
+          const lIcon = L.divIcon({ className: 'graticule-lbl', html: `<span style="color:#94a3b8; font-size:9px; font-family:monospace; background:rgba(10,15,29,0.72); padding:1px 3px; border-radius:2px;">${Math.abs(gLat).toFixed(3)}°${gLat < 0 ? 'S' : 'N'}</span>`, iconSize: [50, 14], iconAnchor: [50, 7] });
+          graticuleGroup.addLayer(L.marker([gLat, lons[0]], { icon: lIcon, interactive: false }));
+        }
+        for (let j = 0; j <= 4; j++) {
+          const gLon = lons[0] + j * lonStep;
+          graticuleGroup.addLayer(L.polyline([[lats[0], gLon], [lats[lats.length - 1], gLon]], { color: 'rgba(255,255,255,0.18)', weight: 0.8, dashArray: '2, 4', interactive: false }));
+          const mIcon = L.divIcon({ className: 'graticule-lbl', html: `<span style="color:#94a3b8; font-size:9px; font-family:monospace; background:rgba(10,15,29,0.72); padding:1px 3px; border-radius:2px;">${Math.abs(gLon).toFixed(3)}°${gLon < 0 ? 'W' : 'E'}</span>`, iconSize: [50, 14], iconAnchor: [25, 14] });
+          graticuleGroup.addLayer(L.marker([lats[0], gLon], { icon: mIcon, interactive: false }));
+        }
+      }
+    }
+
+    function drawActiveTransectOnMap(profile) {
+      if (!transectGroup || !profile?.points || profile.points.length < 2) return;
+      transectGroup.clearLayers();
+      const coords = profile.points.map(p => [p.lat, p.lon]);
+      const line = L.polyline(coords, { color: '#f43f5e', weight: 3, dashArray: '8, 5', opacity: 0.95 });
+      line.bindTooltip(`<b>${profile.title}</b> (${profile.total_distance_m} m)`);
+      transectGroup.addLayer(line);
+      const mkBadge = (txt) => L.divIcon({ className: 'transect-endpoint', html: `<div style="background:#f43f5e; color:#fff; font-weight:800; font-size:10px; width:18px; height:18px; border-radius:50%; display:flex; align-items:center; justify-content:center; border:2px solid #fff;">${txt}</div>`, iconSize: [18, 18], iconAnchor: [9, 9] });
+      transectGroup.addLayer(L.marker(coords[0], { icon: mkBadge('A'), interactive: false }));
+      transectGroup.addLayer(L.marker(coords[coords.length - 1], { icon: mkBadge('B'), interactive: false }));
+    }
+
+    function renderElevationProfile(profile) {
+      const svg = document.getElementById('topo-profile-svg');
+      const tooltip = document.getElementById('profile-tooltip');
+      if (!svg || !profile?.points?.length) return;
+
+      document.getElementById('prof-min-z').textContent = `${profile.min_elevation_m} m`;
+      document.getElementById('prof-max-z').textContent = `${profile.max_elevation_m} m`;
+      document.getElementById('prof-delta-z').textContent = `${profile.relief_delta_m} m`;
+      document.getElementById('prof-avg-slope').textContent = `${profile.avg_slope_pct}%`;
+      document.getElementById('prof-dist').textContent = `${Math.round(profile.total_distance_m)} m`;
+
+      const pts = profile.points;
+      const W = 860, H = 230, padL = 54, padR = 24, padT = 22, padB = 32;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const allZ = pts.flatMap(p => [p.elevation_m, p.water_table_msnm]);
+      const minY = Math.min(...allZ) - Math.max(0.3, profile.relief_delta_m * 0.15);
+      const maxY = Math.max(...allZ) + Math.max(0.3, profile.relief_delta_m * 0.15);
+      const maxDist = Math.max(1, profile.total_distance_m);
+      const xOf = d => padL + (d / maxDist) * plotW;
+      const yOf = z => padT + plotH - ((z - minY) / Math.max(0.1, maxY - minY)) * plotH;
+
+      let gridHtml = '';
+      for (let i = 0; i <= 4; i++) {
+        const valZ = minY + (i / 4) * (maxY - minY), py = yOf(valZ);
+        gridHtml += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="rgba(255,255,255,0.07)" stroke-dasharray="3,3" />`;
+        gridHtml += `<text x="${padL - 8}" y="${py + 4}" text-anchor="end" fill="#94a3b8" font-size="10.5" font-family="monospace">${valZ.toFixed(1)}m</text>`;
+      }
+      for (let i = 0; i <= 5; i++) {
+        const dVal = (i / 5) * maxDist, px = xOf(dVal);
+        gridHtml += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.04)" />`;
+        gridHtml += `<text x="${px}" y="${H - 9}" text-anchor="middle" fill="#64748b" font-size="10.5" font-family="monospace">${Math.round(dVal)}m</text>`;
+      }
+      gridHtml += `<text x="${padL + 6}" y="${padT + 12}" fill="#f43f5e" font-size="11" font-weight="bold">A</text>`;
+      gridHtml += `<text x="${W - padR - 14}" y="${padT + 12}" fill="#f43f5e" font-size="11" font-weight="bold">B</text>`;
+
+      const wtCoords = pts.map(p => `${xOf(p.distance_m).toFixed(1)},${yOf(p.water_table_msnm).toFixed(1)}`).join(' ');
+      const wtArea = `${xOf(0).toFixed(1)},${padT + plotH} ${wtCoords} ${xOf(maxDist).toFixed(1)},${padT + plotH}`;
+      const surfCoords = pts.map(p => `${xOf(p.distance_m).toFixed(1)},${yOf(p.elevation_m).toFixed(1)}`).join(' ');
+      const surfArea = `${xOf(0).toFixed(1)},${padT + plotH} ${surfCoords} ${xOf(maxDist).toFixed(1)},${padT + plotH}`;
+
+      let segs = '';
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p0 = pts[i], p1 = pts[i + 1];
+        segs += `<line x1="${xOf(p0.distance_m).toFixed(1)}" y1="${yOf(p0.elevation_m).toFixed(1)}" x2="${xOf(p1.distance_m).toFixed(1)}" y2="${yOf(p1.elevation_m).toFixed(1)}" stroke="${ZONE_COLORS[p0.zone_id] || '#f59e0b'}" stroke-width="3.2" stroke-linecap="round" />`;
+      }
+      const dots = pts.map(p => `<circle cx="${xOf(p.distance_m).toFixed(1)}" cy="${yOf(p.elevation_m).toFixed(1)}" r="3.1" fill="${ZONE_COLORS[p.zone_id] || '#f59e0b'}" stroke="#070a10" stroke-width="1.2" />`).join('');
+
+      svg.innerHTML = `
+        <defs>
+          <linearGradient id="gradTerrainFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f59e0b" stop-opacity="0.28" /><stop offset="100%" stop-color="#f59e0b" stop-opacity="0.03" /></linearGradient>
+          <linearGradient id="gradWaterTable" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#06b6d4" stop-opacity="0.24" /><stop offset="100%" stop-color="#06b6d4" stop-opacity="0.04" /></linearGradient>
+        </defs>
+        ${gridHtml}
+        <polygon points="${surfArea}" fill="url(#gradTerrainFill)" />
+        <polygon points="${wtArea}" fill="url(#gradWaterTable)" />
+        <polyline points="${wtCoords}" fill="none" stroke="#38bdf8" stroke-width="2" stroke-dasharray="6,4" />
+        ${segs}
+        ${dots}
+        <line id="svg-hover-vline" x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="3,3" visibility="hidden" />
+        <circle id="svg-hover-dot" cx="0" cy="0" r="5.5" fill="#ffffff" stroke="#f59e0b" stroke-width="2.5" visibility="hidden" />
+      `;
+
+      const vline = document.getElementById('svg-hover-vline');
+      const hdot = document.getElementById('svg-hover-dot');
+      const chartBox = document.getElementById('profile-chart-box');
+
+      chartBox.onmousemove = (ev) => {
+        const rect = chartBox.getBoundingClientRect();
+        const clampedX = Math.max(padL, Math.min(W - padR, ((ev.clientX - rect.left) / rect.width) * W));
+        const targetDist = ((clampedX - padL) / plotW) * maxDist;
+        let bestPt = pts[0], minDiff = Infinity;
+        for (const p of pts) {
+          const diff = Math.abs(p.distance_m - targetDist);
+          if (diff < minDiff) { minDiff = diff; bestPt = p; }
+        }
+        const px = xOf(bestPt.distance_m), py = yOf(bestPt.elevation_m);
+        vline?.setAttribute('x1', px); vline?.setAttribute('x2', px); vline?.setAttribute('visibility', 'visible');
+        hdot?.setAttribute('cx', px); hdot?.setAttribute('cy', py); hdot?.setAttribute('visibility', 'visible');
+        if (tooltip) {
+          tooltip.style.display = 'block';
+          tooltip.style.left = `${Math.min(rect.width - 195, Math.max(12, (px / W) * rect.width + 14))}px`;
+          const ttZone = document.getElementById('tt-zone');
+          ttZone.textContent = ZONE_LABELS[bestPt.zone_id] || bestPt.zone_id;
+          ttZone.style.color = ZONE_COLORS[bestPt.zone_id] || '#fbbf24';
+          document.getElementById('tt-dist').textContent = `${bestPt.distance_m} m`;
+          document.getElementById('tt-elev').textContent = `${bestPt.elevation_m} msnm`;
+          document.getElementById('tt-napa').textContent = `${bestPt.water_table_depth_m} m (${bestPt.water_table_msnm} msnm)`;
+          document.getElementById('tt-slope').textContent = `${bestPt.slope_local_pct}%`;
+        }
+        if (probeMarker && map) {
+          probeMarker.setLatLng([bestPt.lat, bestPt.lon]);
+          if (!map.hasLayer(probeMarker)) probeMarker.addTo(map);
+        }
+      };
+      chartBox.onmouseleave = () => {
+        vline?.setAttribute('visibility', 'hidden');
+        hdot?.setAttribute('visibility', 'hidden');
+        if (tooltip) tooltip.style.display = 'none';
+        if (probeMarker && map && map.hasLayer(probeMarker)) map.removeLayer(probeMarker);
+      };
+    }
+
+    function updateTopoStudySection(data) {
+      const topo = data.geospatial.topography;
+      const geom = topo.geomorphology;
+      const gState = data.geospatial;
+
+      document.getElementById('stat-basin-label').textContent = gState.hydrocarbon_basin || '--';
+      document.getElementById('stat-contour-int').textContent = `${geom.contour_interval_m} m`;
+      document.getElementById('stat-relief-amp').textContent = `${geom.relief_amplitude_m} m`;
+      document.getElementById('stat-slope-pct').textContent = `${geom.slope_pct}%`;
+      document.getElementById('stat-env-label').textContent = gState.environment_label || gState.environment_type;
+      document.getElementById('stat-water-dist').textContent = gState.water_distance_m != null
+        ? (gState.water_distance_m === 0 ? '0 m (en agua)' : `${Math.round(gState.water_distance_m)} m`)
+        : 'Sin agua cercana';
+      document.getElementById('stat-location-label').textContent = gState.location_label || `${gState.lat}, ${gState.lon}`;
+
+      document.getElementById('topo-region-subtitle').textContent = `${geom.region_geomorphology} · ${geom.drainage_network_type}`;
+
+      document.getElementById('idx-twi-val').textContent = geom.twi_value;
+      document.getElementById('idx-twi-bar').style.width = `${Math.max(8, Math.min(100, ((geom.twi_value - 6) / 12) * 100))}%`;
+      document.getElementById('idx-twi-label').textContent = geom.twi_label;
+
+      document.getElementById('idx-tpi-val').textContent = `${geom.tpi_value_m > 0 ? '+' : ''}${geom.tpi_value_m} m`;
+      document.getElementById('idx-tpi-label').textContent = geom.tpi_label;
+      document.getElementById('idx-amp-val').textContent = `${geom.relief_amplitude_m} m (${geom.min_elevation_m}–${geom.max_elevation_m} msnm)`;
+
+      document.getElementById('idx-slope-both').textContent = `${geom.slope_pct}% (${gState.slope_deg}°)`;
+      document.getElementById('idx-aspect-label').textContent = `Orientación ${geom.aspect_deg}° · ${geom.aspect_cardinal}`;
+      document.getElementById('idx-max-slope').textContent = `${geom.max_slope_pct}%`;
+
+      document.getElementById('idx-ls-val').textContent = `LS = ${geom.ls_erosion_factor}`;
+      document.getElementById('idx-erosion-label').textContent = geom.erosion_risk_label;
+      document.getElementById('idx-tri-val').textContent = `${geom.tri_rugosity_m} m`;
+
+      document.getElementById('idx-wt-depth').textContent = `${geom.estimated_water_table_depth_m} m`;
+      document.getElementById('idx-drainage-net').textContent = geom.drainage_network_type;
+      document.getElementById('idx-wt-msnm').textContent = `${topo.water_table_base_msnm} msnm`;
+
+      const cfFormatted = Math.round(geom.estimated_cut_fill_m3 || 0).toLocaleString();
+      document.getElementById('idx-cutfill-val').textContent = `${cfFormatted} m³`;
+      document.getElementById('idx-substrate-desc').textContent = geom.geotechnical_substrate;
+      document.getElementById('idx-grading-label').textContent = geom.grading_complexity_label;
+
+      const geod = topo.geodesy;
+      if (geod) {
+        const gk = geod.gauss_kruger || {}, alt = geod.altimetria_geodesica || {}, utm = geod.utm || {}, orient = geod.parametros_orientacion || {};
+        document.getElementById('tele-gk').textContent = `X: ${Math.round(gk.coordenada_x_norte_m).toLocaleString()} m | Y: ${Math.round(gk.coordenada_y_este_m).toLocaleString()} m (F${gk.faja})`;
+        document.getElementById('tele-dms').textContent = `${geod.lat_dms} | ${geod.lon_dms}`;
+        document.getElementById('tele-alt').textContent = `H: ${alt.cota_ortometrica_h_msnm} msnm | N: ${alt.ondulacion_geoidal_n_m > 0 ? '+' : ''}${alt.ondulacion_geoidal_n_m} m | h: ${alt.altura_elipsoidal_h_m} m`;
+        document.getElementById('tele-utm').textContent = `Zona ${utm.zona} (${utm.epsg_code}) | Decl: ${orient.declinacion_str || '--'}`;
+        document.getElementById('idx-faja-badge').textContent = `Faja ${gk.faja} (${gk.epsg_code})`;
+        document.getElementById('idx-posgar-desc').textContent = `${gk.descripcion} · MC ${gk.meridiano_central}° · Conv: ${orient.convergencia_str || '0°'}`;
+        document.getElementById('idx-geoid-n').textContent = `${alt.ondulacion_geoidal_n_m > 0 ? '+' : ''}${alt.ondulacion_geoidal_n_m} m`;
+        document.getElementById('idx-ellips-h').textContent = `${alt.altura_elipsoidal_h_m} m`;
+      }
+
+      const optZone = topo.terrain_zones.find(z => z.zone_id === 'plataforma_optima');
+      document.getElementById('badge-construct-summary').textContent = optZone
+        ? `Plataforma Óptima: ${optZone.percentage}% (${optZone.area_ha} ha)`
+        : 'Distribución Espacial';
+
+      document.getElementById('zones-stacked-bar').innerHTML = topo.terrain_zones.map(z =>
+        `<div class="z-seg" style="width:${z.percentage}%; background:${z.color_hex};" title="${z.zone_name}: ${z.percentage}% (${z.area_ha} ha)"></div>`
+      ).join('');
+
+      document.getElementById('zones-cards-container').innerHTML = topo.terrain_zones.map(z => `
+        <div class="zone-item-card" style="border-left: 3px solid ${z.color_hex};">
+          <div class="zone-item-top">
+            <span class="zone-item-name"><span style="width:8px; height:8px; border-radius:50%; background:${z.color_hex}; display:inline-block;"></span>${z.zone_name}</span>
+            <span class="zone-item-pct" style="color:${z.color_hex};">${z.percentage}%</span>
+          </div>
+          <div class="zone-item-stats">
+            <span>Sup: <b>${z.area_ha} ha</b></span>
+            <span>Cota media: <b>${z.mean_elevation_m} m</b></span>
+          </div>
+          <p class="zone-item-desc">${z.engineering_use}</p>
+        </div>
+      `).join('');
+
+      let profileToDraw = topo.elevation_profiles.find(p => p.profile_id === activeProfileId);
+      if (!profileToDraw) {
+        activeProfileId = 'north_south';
+        profileToDraw = topo.elevation_profiles[0];
+        document.querySelectorAll('.profile-tab').forEach(b => b.classList.toggle('active', b.dataset.profile === 'north_south'));
+      }
+      renderElevationProfile(profileToDraw);
+      drawActiveTransectOnMap(profileToDraw);
+    }
+
+    document.querySelectorAll('.profile-tab').forEach(tabBtn => {
+      tabBtn.addEventListener('click', () => {
+        const targetId = tabBtn.dataset.profile;
+        if (targetId === 'custom_ab' && !customProfileObj) {
+          setMapMode('transect');
+          return;
+        }
+        document.querySelectorAll('.profile-tab').forEach(b => b.classList.remove('active'));
+        tabBtn.classList.add('active');
+        activeProfileId = targetId;
+        if (targetId === 'custom_ab' && customProfileObj) {
+          renderElevationProfile(customProfileObj);
+          drawActiveTransectOnMap(customProfileObj);
+        } else if (lastAnalysisData) {
+          const prof = lastAnalysisData.geospatial.topography.elevation_profiles.find(p => p.profile_id === targetId);
+          if (prof) { renderElevationProfile(prof); drawActiveTransectOnMap(prof); }
+        }
+      });
+    });
+
+    async function checkBackendHealth() {
+      try {
+        const res = await fetch(`${API_BASE}/api/health`);
+        if (res.ok && systemStatus) {
+          systemStatus.innerHTML = `<span class="status-dot"></span><span>petroIGPUBA Backend Conectado</span>`;
+        }
+      } catch {
+        if (systemStatus) {
+          systemStatus.innerHTML = `<span class="status-dot" style="background:#ef4444; box-shadow:0 0 8px #ef4444;"></span><span style="color:#f87171;">Backend Offline</span>`;
+        }
+      }
+    }
+
+    async function runAnalysis() {
+      const lat = parseFloat(inputLat.value);
+      const lon = parseFloat(inputLon.value);
+      const siteName = inputName.value.trim() || "Emplazamiento Oil & Gas";
+      const areaHa = parseFloat(inputArea?.value || "25") || 25.0;
+      const facilityType = selectFacility?.value || "well_pad";
+
+      btnAnalyze.disabled = true;
+      btnAnalyze.innerHTML = `<span class="spinning">⏳</span><span>Evaluando DEM y Gemini...</span>`;
+
+      const status1 = document.getElementById('status-agent-1');
+      const status2 = document.getElementById('status-agent-2');
+      const status3 = document.getElementById('status-agent-3');
+      status1.className = "status-pill status-running"; status1.textContent = "Procesando...";
+      status2.className = "status-pill status-ready"; status2.textContent = "En cola";
+      status3.className = "status-pill status-ready"; status3.textContent = "En cola";
+
+      try {
+        const res = await fetch(`${API_BASE}/api/analyze`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lat, lon, site_name: siteName, area_ha: areaHa, facility_type: facilityType })
+        });
+        if (!res.ok) throw new Error("Error en el servidor al evaluar");
+        const data = await res.json();
+        lastAnalysisData = data;
+        customProfileObj = null;
+        if (activeProfileId === 'custom_ab') activeProfileId = 'north_south';
+
+        updateStacTileLayers(data.geospatial.tile_layers);
+        renderTopographicMapOverlays(data.geospatial.topography, data.geospatial);
+        updateTopoStudySection(data);
+
+        const gSat = data.geospatial;
+        const geom = gSat.topography.geomorphology;
+        const hz = data.geohazard;
+        const v = data.verdict;
+
+        // Agente 1
+        status1.className = "status-pill status-done"; status1.textContent = "Completado";
+        document.getElementById('val-basin-tag').textContent = gSat.hydrocarbon_basin;
+        document.getElementById('val-env-tag').textContent = gSat.environment_label;
+        document.getElementById('val-cota').textContent = `${gSat.elevation_m} m (Δ ${geom.relief_amplitude_m}m)`;
+        document.getElementById('val-slope').textContent = `${geom.slope_pct}% · ${Math.round(geom.estimated_cut_fill_m3).toLocaleString()} m³`;
+        document.getElementById('val-jrc-pct').textContent = `${gSat.jrc_occurrence_pct}% (${gSat.jrc_seasonality})`;
+        document.getElementById('val-s2-spec').textContent = `NDVI ${Number(gSat.sentinel2_ndvi ?? 0).toFixed(2)} / SWIR ${Number(gSat.sentinel2_swir_ratio ?? 1).toFixed(2)}`;
+        document.getElementById('val-sar').textContent = `${gSat.sar_backscatter_db} dB`;
+
+        // Agente 2
+        status2.className = "status-pill status-done"; status2.textContent = "Gemini OK";
+        const noulProb = hz.riesgo_geohidrologico_prob;
+        document.getElementById('val-noul-prob').textContent = `${(noulProb * 100).toFixed(1)}%`;
+        document.getElementById('noul-fill').style.width = `${Math.min(100, noulProb * 100)}%`;
+        document.getElementById('val-topo-score').textContent = hz.severidad_geotecnica_label;
+        document.getElementById('val-mecanismo').textContent = hz.amenaza_dominante_label;
+        document.getElementById('val-hidrografia').textContent = hz.hidrografia_detectada;
+        document.getElementById('val-hydro-conf').textContent = `${(hz.confidence * 100).toFixed(0)}%`;
+
+        // Agente 3
+        status3.className = "status-pill status-done"; status3.textContent = "Dictamen";
+        const aptEl = document.getElementById('val-aptitud-tag');
+        aptEl.textContent = v.aptitud_emplazamiento_label;
+        aptEl.style.color = v.color_semaforo === 'verde' ? '#34d399' : (v.color_semaforo === 'amarillo' ? '#fbbf24' : '#fb7185');
+        document.getElementById('val-clase-const').textContent = v.clase_constructibilidad_label;
+        document.getElementById('val-restriccion').textContent = v.restriccion_dominante_label;
+        document.getElementById('val-logistica').textContent = v.viabilidad_logistica_label;
+        document.getElementById('val-obras').textContent = v.requiere_obras_civiles ? `Sí (${Math.round(v.requiere_obras_civiles_prob * 100)}%)` : "Mínimas";
+        document.getElementById('val-hse-req').textContent = v.requiere_estudio_hse ? `Sí (${Math.round(v.requiere_estudio_hse_prob * 100)}%)` : "Estándar";
+
+        // Verdict Panel
+        const score = v.score_constructibilidad;
+        document.getElementById('verdict-score').textContent = score ?? '--';
+        const scoreCircle = document.getElementById('score-meter');
+        scoreCircle.style.strokeDashoffset = (2 * Math.PI * 42) - (score / 100) * (2 * Math.PI * 42);
+
+        const badgeSemaforo = document.getElementById('badge-semaforo');
+        if (v.color_semaforo === 'verde') {
+          scoreCircle.style.stroke = '#10b981';
+          badgeSemaforo.className = "badge badge-success";
+          badgeSemaforo.textContent = "Apto Prefactibilidad";
+        } else if (v.color_semaforo === 'amarillo') {
+          scoreCircle.style.stroke = '#f59e0b';
+          badgeSemaforo.className = "badge badge-warning";
+          badgeSemaforo.textContent = v.clase_constructibilidad === 'clase_C_compleja_hse'
+            ? "Condicionado HSE / Geotecnia"
+            : "Apto con Obras Civiles";
+        } else {
+          scoreCircle.style.stroke = '#ef4444';
+          badgeSemaforo.className = "badge badge-danger";
+          badgeSemaforo.textContent = v.restriccion_dominante === 'offshore_marino'
+            ? "Offshore / Mar Abierto"
+            : "Exclusión Onshore";
+        }
+
+        document.getElementById('verdict-title').textContent = v.aptitud_emplazamiento_label;
+        document.getElementById('verdict-desc').textContent = v.dictamen_ejecutivo;
+        document.getElementById('verdict-class-pill').textContent = v.clase_constructibilidad_label;
+        document.getElementById('verdict-limit-pill').textContent = v.restriccion_dominante_label;
+        document.getElementById('verdict-hse-pill').textContent = `Índice HSE: ${v.indice_viabilidad_hse}/100`;
+        document.getElementById('verdict-cutfill-pill').textContent = `Corte/Relleno: ${Math.round(geom.estimated_cut_fill_m3).toLocaleString()} m³`;
+
+        const s2DateTxt = gSat.satellite_scene_date ? ` · 🛰️ Sentinel-2: ${gSat.satellite_scene_date}` : '';
+        document.getElementById('verdict-meta-sat').textContent = `📍 ${gSat.location_label} · ${gSat.hydrocarbon_basin}${s2DateTxt}`;
+
+        document.getElementById('hse-alerts-list').innerHTML = (v.alertas_hse || []).map(a => `<li>${a}</li>`).join('');
+
+        const wcEntries = Object.entries(gSat.land_cover_breakdown || {}).filter(([, pct]) => Number(pct) >= 0.1).sort((a, b) => Number(b[1]) - Number(a[1]));
+        document.getElementById('worldcover-chips').innerHTML = wcEntries.length > 0
+          ? wcEntries.map(([label, pct]) => `<span class="wc-chip">${label}: ${Number(pct).toFixed(1)}%</span>`).join('')
+          : `<span class="wc-chip">Sin cobertura terrestre (Aguas Abiertas / Offshore)</span>`;
+
+        document.getElementById('infra-container').innerHTML = (v.infraestructuras_viables || []).map(i => `<span class="chip-item">${i}</span>`).join('');
+        document.getElementById('recomms-list').innerHTML = (v.recomendaciones_ingenieria || []).map(r => `<li>${r}</li>`).join('');
+        document.getElementById('total-time-badge').textContent = `Completado en ${data.execution_time_total_ms} ms`;
+
+      } catch (err) {
+        console.error(err);
+        alert("Ocurrió un error al contactar el backend FastAPI: " + err.message);
+      } finally {
+        btnAnalyze.disabled = false;
+        btnAnalyze.innerHTML = `<span class="btn-icon">⚡</span><span class="btn-text">Evaluar Emplazamiento</span>`;
+      }
+    }
+
+    presetButtons.forEach(btn => {
+      btn.addEventListener('click', () => {
+        presetButtons.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        if (selectFacility && btn.dataset.facility) selectFacility.value = btn.dataset.facility;
+        setCoordinates(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), btn.dataset.name);
+        runAnalysis();
+      });
+    });
+
+    btnAnalyze?.addEventListener('click', runAnalysis);
+
+    // Copiar Informe Técnico Oil & Gas
+    document.getElementById('btn-copy-report')?.addEventListener('click', () => {
+      if (!lastAnalysisData) return;
+      const gSat = lastAnalysisData.geospatial;
+      const g = gSat.topography.geomorphology;
+      const hz = lastAnalysisData.geohazard;
+      const v = lastAnalysisData.verdict;
+      const zonesText = gSat.topography.terrain_zones.map(z => `  - ${z.zone_name}: ${z.percentage}% (${z.area_ha} ha, cota ${z.mean_elevation_m}m)`).join('\n');
+      const hseText = (v.alertas_hse || []).map(a => `  - ${a}`).join('\n');
+
+      const text = [
+        `=== INFORME DE PREFACTIBILIDAD OIL & GAS · PETROIGPUBA SATELITAL ===`,
+        `Sitio: ${gSat.site_name} | Obra: ${gSat.facility_type} | Cuenca: ${gSat.hydrocarbon_basin}`,
+        `Ubicación: ${gSat.location_label} (Lat: ${gSat.lat}, Lon: ${gSat.lon} · Área: ${gSat.area_ha} ha)`,
+        `Entorno: ${gSat.environment_label} | Hidrografía: ${hz.hidrografia_detectada}`,
+        `Sustrato Geotécnico: ${g.geotechnical_substrate}`,
+        `Cota DEM: ${g.min_elevation_m}m a ${g.max_elevation_m}m (ΔH: ${g.relief_amplitude_m}m) | Pendiente: ${g.slope_pct}% (Máx: ${g.max_slope_pct}%)`,
+        `Corte/Relleno Est. (Pad 120×120m): ${Math.round(g.estimated_cut_fill_m3).toLocaleString()} m³ · ${g.grading_complexity_label}`,
+        `Índices: TWI=${g.twi_value} | TPI=${g.tpi_value_m}m | LS=${g.ls_erosion_factor} | TRI=${g.tri_rugosity_m}m | Napa Est.=${g.estimated_water_table_depth_m}m`,
+        `Sentinel-2: NDVI=${gSat.sentinel2_ndvi} | NDBI=${gSat.sentinel2_ndbi} | SWIR B11/B12=${gSat.sentinel2_swir_ratio} | SAR=${gSat.sar_backscatter_db} dB`,
+        `Amenaza Dominante: ${hz.amenaza_dominante_label} (Prob: ${Math.round(hz.riesgo_geohidrologico_prob * 100)}%)`,
+        `Zonas de Constructibilidad:\n${zonesText}`,
+        `Constructibilidad: ${v.clase_constructibilidad_label} | Score: ${v.score_constructibilidad}/100 | Índice HSE: ${v.indice_viabilidad_hse}/100`,
+        `Alertas HSE:\n${hseText}`,
+        `Dictamen: ${v.dictamen_ejecutivo}`
+      ].join('\n');
+
+      navigator.clipboard.writeText(text).then(() => alert("¡Informe Oil & Gas copiado al portapapeles!"));
+    });
+
+    // Exportar GeoJSON
+    document.getElementById('btn-export-geojson')?.addEventListener('click', () => {
+      if (!lastAnalysisData) return;
+      const gSat = lastAnalysisData.geospatial;
+      const topo = gSat.topography;
+      const features = [];
+
+      topo.contours.forEach(c => {
+        features.push({
+          type: "Feature",
+          properties: { layer: "CURVAS_NIVEL", elevation_m: c.elevation_m, is_major: c.is_major },
+          geometry: { type: "MultiLineString", coordinates: c.polylines.map(poly => poly.map(pt => [pt[1], pt[0]])) }
+        });
+      });
+
+      topo.flow_vectors.forEach(fv => {
+        features.push({
+          type: "Feature",
+          properties: { layer: "CAÑADONES_D8", azimuth_deg: fv.azimuth_deg, slope_pct: fv.slope_pct, flow_accumulation: fv.flow_accumulation, is_drainage_channel: fv.is_drainage_channel },
+          geometry: { type: "LineString", coordinates: [[fv.lon, fv.lat], [fv.target_lon, fv.target_lat]] }
+        });
+      });
+
+      if (measurePoints.length >= 2) {
+        features.push({
+          type: "Feature",
+          properties: { layer: "TRAZA_DUCTO_LOCACION", vertices: measurePoints.length },
+          geometry: { type: "LineString", coordinates: measurePoints.map(p => [p.lon, p.lat]) }
+        });
+      }
+
+      features.push({
+        type: "Feature",
+        properties: {
+          layer: "OIL_GAS_SITE",
+          site_name: lastAnalysisData.request.site_name,
+          facility_type: lastAnalysisData.request.facility_type,
+          hydrocarbon_basin: gSat.hydrocarbon_basin,
+          elevation_m: gSat.elevation_m,
+          slope_pct: topo.geomorphology.slope_pct,
+          estimated_cut_fill_m3: topo.geomorphology.estimated_cut_fill_m3,
+          constructibility_class: lastAnalysisData.verdict.clase_constructibilidad_label,
+          score_constructibilidad: lastAnalysisData.verdict.score_constructibilidad,
+          indice_hse: lastAnalysisData.verdict.indice_viabilidad_hse
+        },
+        geometry: { type: "Point", coordinates: [lastAnalysisData.request.lon, lastAnalysisData.request.lat] }
+      });
+
+      const blob = new Blob([JSON.stringify({ type: "FeatureCollection", features }, null, 2)], { type: "application/geo+json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `petroigpuba_${(lastAnalysisData.request.site_name || 'sitio').toLowerCase().replace(/[^a-z0-9]+/g, '_')}.geojson`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // Exportar DXF 3D (AutoCAD Civil 3D)
+    document.getElementById('btn-export-dxf')?.addEventListener('click', () => {
+      if (!lastAnalysisData) return;
+      const topo = lastAnalysisData.geospatial.topography;
+      const safeName = (lastAnalysisData.request.site_name || 'sitio').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+      let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n0\nENDSEC\n";
+      dxf += "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n";
+      dxf += "0\nLAYER\n2\nCURVAS_NIVEL\n70\n0\n62\n3\n6\nCONTINUOUS\n0\n";
+      dxf += "0\nLAYER\n2\nTRAZA_DUCTO_LOCACION\n70\n0\n62\n1\n6\nCONTINUOUS\n0\n";
+      dxf += "0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n";
+
+      topo.contours.forEach(c => {
+        const zVal = c.elevation_m;
+        c.polylines.forEach(poly => {
+          dxf += "0\nPOLYLINE\n8\nCURVAS_NIVEL\n66\n1\n70\n8\n";
+          poly.forEach(pt => {
+            const dLatM = (pt[0] - lastAnalysisData.request.lat) * 111132;
+            const dLonM = (pt[1] - lastAnalysisData.request.lon) * 111132 * Math.cos(pt[0] * Math.PI / 180);
+            dxf += `0\nVERTEX\n8\nCURVAS_NIVEL\n10\n${dLonM.toFixed(3)}\n20\n${dLatM.toFixed(3)}\n30\n${zVal.toFixed(3)}\n`;
+          });
+          dxf += "0\nSEQEND\n";
+        });
+      });
+
+      if (measurePoints.length > 0) {
+        dxf += "0\nPOLYLINE\n8\nTRAZA_DUCTO_LOCACION\n66\n1\n70\n8\n";
+        measurePoints.forEach(p => {
+          const dLatM = (p.lat - lastAnalysisData.request.lat) * 111132;
+          const dLonM = (p.lon - lastAnalysisData.request.lon) * 111132 * Math.cos(p.lat * Math.PI / 180);
+          dxf += `0\nVERTEX\n8\nTRAZA_DUCTO_LOCACION\n10\n${dLonM.toFixed(3)}\n20\n${dLatM.toFixed(3)}\n30\n${p.elevation_m.toFixed(3)}\n`;
+        });
+        dxf += "0\nSEQEND\n";
+      }
+
+      dxf += "0\nENDSEC\n0\nEOF\n";
+      const blob = new Blob([dxf], { type: "application/dxf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `petroigpuba_${safeName}.dxf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // Exportar KML
+    document.getElementById('btn-export-kml')?.addEventListener('click', () => {
+      if (!lastAnalysisData) return;
+      const gSat = lastAnalysisData.geospatial;
+      const topo = gSat.topography;
+      const safeName = (lastAnalysisData.request.site_name || 'sitio').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+
+      let kml = `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2">\n<Document>\n`;
+      kml += `<name>${gSat.site_name} - petroIGPUBA Oil &amp; Gas</name>\n`;
+      kml += `<Style id="contourStyle"><LineStyle><color>ff00d4ff</color><width>2</width></LineStyle></Style>\n`;
+      kml += `<Style id="traceStyle"><LineStyle><color>ff0099ff</color><width>3</width></LineStyle></Style>\n`;
+
+      topo.contours.forEach(c => {
+        c.polylines.forEach(poly => {
+          const coordsStr = poly.map(pt => `${pt[1]},${pt[0]},${c.elevation_m}`).join(' ');
+          kml += `<Placemark><name>Cota ${c.elevation_m}m</name><styleUrl>#contourStyle</styleUrl><LineString><altitudeMode>absolute</altitudeMode><coordinates>${coordsStr}</coordinates></LineString></Placemark>\n`;
+        });
+      });
+
+      if (measurePoints.length >= 2) {
+        const tStr = measurePoints.map(p => `${p.lon},${p.lat},${p.elevation_m}`).join(' ');
+        kml += `<Placemark><name>Traza Ducto / Acceso</name><styleUrl>#traceStyle</styleUrl><LineString><altitudeMode>absolute</altitudeMode><coordinates>${tStr}</coordinates></LineString></Placemark>\n`;
+      }
+
+      kml += `<Placemark><name>${gSat.site_name}</name>`;
+      kml += `<description><![CDATA[<b>Cuenca:</b> ${gSat.hydrocarbon_basin}<br><b>Obra:</b> ${gSat.facility_type}<br><b>Constructibilidad:</b> ${lastAnalysisData.verdict.clase_constructibilidad_label}<br><b>Score:</b> ${lastAnalysisData.verdict.score_constructibilidad}/100<br><b>Corte/Relleno:</b> ${Math.round(topo.geomorphology.estimated_cut_fill_m3).toLocaleString()} m³]]></description>`;
+      kml += `<Point><coordinates>${gSat.lon},${gSat.lat},${gSat.elevation_m}</coordinates></Point></Placemark>\n`;
+      kml += `</Document>\n</kml>`;
+
+      const blob = new Blob([kml], { type: "application/vnd.google-earth.kml+xml" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `petroigpuba_${safeName}.kml`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    initMap();
+    checkBackendHealth();
+    setTimeout(runAnalysis, 450);
+  });
+</script>
+
+<style>
+  .dashboard-layout {
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+  }
+
+  .dashboard-grid {
+    display: grid;
+    grid-template-columns: 1.18fr 0.82fr;
+    gap: 20px;
+    padding: 16px 20px;
+    flex: 1;
+  }
+
+  .grid-col {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .main-footer {
+    padding: 14px 24px;
+    margin: 0 20px 16px 20px;
+    background: rgba(8, 13, 24, 0.78);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+  }
+
+  .footer-content {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 0.74rem;
+    color: var(--text-dim);
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .footer-links {
+    color: var(--text-muted);
+  }
+
+  @media (max-width: 1100px) {
+    .dashboard-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

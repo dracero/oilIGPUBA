@@ -1,0 +1,777 @@
+---
+---
+
+<div class="map-wrapper glass-panel">
+  <!-- Barra de Presets de Cuencas Petroleras -->
+  <div class="presets-bar">
+    <span class="presets-label">Cuencas Test:</span>
+    <div class="presets-buttons" id="presets-container">
+      <button class="preset-btn active" data-id="vaca_muerta_anelo" data-lat="-38.3450" data-lon="-68.7850" data-facility="well_pad" data-name="Añelo / Loma Campana (Vaca Muerta)">
+        🛢️ Añelo (Vaca Muerta)
+      </button>
+      <button class="preset-btn" data-id="rincon_sauces_barda" data-lat="-37.3900" data-lon="-68.9200" data-facility="pipeline" data-name="Rincón de los Sauces / Barda">
+        ⛰️ Rincón (Barda)
+      </button>
+      <button class="preset-btn" data-id="rio_neuquen_cruce" data-lat="-38.3720" data-lon="-68.7980" data-facility="pipeline" data-name="Cruce Río Neuquén (Corredor Añelo)">
+        🌊 Cruce Río Neuquén
+      </button>
+      <button class="preset-btn" data-id="golfo_san_jorge_escalante" data-lat="-45.7850" data-lon="-67.6200" data-facility="well_pad" data-name="Comodoro / Escalante (Golfo San Jorge)">
+        🏗️ Golfo San Jorge
+      </button>
+      <button class="preset-btn" data-id="cuenca_austral_gallegos" data-lat="-51.7200" data-lon="-69.5500" data-facility="surface_facility" data-name="Estepa Austral / Río Gallegos">
+        🏭 Cuenca Austral
+      </button>
+      <button class="preset-btn" data-id="malargue_llancanelo" data-lat="-35.6100" data-lon="-69.2500" data-facility="well_pad" data-name="Malargüe / Zona Llancanelo">
+        ⚠️ Malargüe (HSE)
+      </button>
+      <button class="preset-btn" data-id="noa_tartagal_aguarague" data-lat="-22.5150" data-lon="-63.8450" data-facility="access_road" data-name="Tartagal / Sierra Aguaragüe (NOA)">
+        🌳 NOA (Aguaragüe)
+      </button>
+      <button class="preset-btn" data-id="offshore_can100" data-lat="-38.5500" data-lon="-55.8000" data-facility="well_pad" data-name="Cuenca Argentina Norte — CAN-100">
+        🚢 Offshore CAN-100
+      </button>
+    </div>
+  </div>
+
+  <!-- Barra de Control de Coordenadas, Tipo de Obra y Área -->
+  <div class="controls-bar">
+    <div class="input-group">
+      <label for="input-name">Emplazamiento / Sitio</label>
+      <input type="text" id="input-name" value="Añelo / Loma Campana (Vaca Muerta)" placeholder="Ej: PAD-LC-104 o Ducto N-S" />
+    </div>
+
+    <div class="input-group medium">
+      <label for="select-facility">Tipo de Obra</label>
+      <select id="select-facility">
+        <option value="well_pad" selected>Well Pad (Locación)</option>
+        <option value="pipeline">Ducto (Pipeline)</option>
+        <option value="access_road">Camino de Acceso</option>
+        <option value="surface_facility">Planta / Batería</option>
+      </select>
+    </div>
+
+    <div class="input-group small">
+      <label for="input-lat">Latitud</label>
+      <input type="number" id="input-lat" step="0.0001" value="-38.3450" />
+    </div>
+
+    <div class="input-group small">
+      <label for="input-lon">Longitud</label>
+      <input type="number" id="input-lon" step="0.0001" value="-68.7850" />
+    </div>
+
+    <div class="input-group xsmall">
+      <label for="input-area">Área (ha)</label>
+      <input type="number" id="input-area" min="10" max="5000" step="5" value="25" />
+    </div>
+
+    <button id="btn-analyze" class="btn btn-primary">
+      <span class="btn-icon">⚡</span>
+      <span class="btn-text">Evaluar Emplazamiento</span>
+    </button>
+  </div>
+
+  <!-- Barra de Herramientas Topográficas y Modos -->
+  <div class="topo-toolbar">
+    <div class="mode-switch-group">
+      <span class="toolbar-label">Modo:</span>
+      <button type="button" class="mode-btn active" id="mode-audit-btn" title="Hacer click en el mapa para evaluar un nuevo emplazamiento">
+        📍 Evaluar Sitio
+      </button>
+      <button type="button" class="mode-btn" id="mode-transect-btn" title="Hacer click en dos puntos (A y B) dentro de la grilla DEM para trazar un perfil de corte">
+        📏 Perfil de Traza (A → B)
+      </button>
+      <button type="button" class="mode-btn" id="mode-measure-btn" title="Trazar polilínea preliminar de ducto o camino, calcular distancias, rumbos y perfil longitudinal">
+        📐 Trazar Ducto / Croquis
+      </button>
+    </div>
+
+    <div class="basemap-switch-group">
+      <span class="toolbar-label">Mapa Base:</span>
+      <button type="button" class="basemap-btn active" data-basemap="satellite" id="btn-bm-satellite" title="Esri World Imagery satelital">
+        🛰️ Satelital
+      </button>
+      <button type="button" class="basemap-btn" data-basemap="opentopo" id="btn-bm-opentopo" title="OpenTopoMap con curvas y cotas">
+        🗺️ Topográfico
+      </button>
+      <button type="button" class="basemap-btn" data-basemap="shaded" id="btn-bm-shaded" title="Relieve sombreado Esri">
+        ⛰️ Relieve
+      </button>
+      <button type="button" class="basemap-btn" data-basemap="osm" id="btn-bm-osm" title="OpenStreetMap vial">
+        🧭 Vial / OSM
+      </button>
+    </div>
+
+    <div class="topo-quick-stats" id="map-topo-summary">
+      <span class="quick-stat">Cuenca: <strong id="stat-basin-label">--</strong></span>
+      <span class="quick-stat">Entorno: <strong id="stat-env-label">--</strong></span>
+      <span class="quick-stat">Agua a: <strong id="stat-water-dist">--</strong></span>
+      <span class="quick-stat">Equid.: <strong id="stat-contour-int">-- m</strong></span>
+      <span class="quick-stat">ΔH: <strong id="stat-relief-amp">-- m</strong></span>
+      <span class="quick-stat">Pend.: <strong id="stat-slope-pct">--%</strong></span>
+    </div>
+  </div>
+
+  <div class="location-telemetry-bar" id="location-telemetry-bar">
+    <span class="loc-badge">📍 OSM:</span>
+    <span class="loc-text" id="stat-location-label">Ubicación geoespacial pendiente...</span>
+  </div>
+
+  <!-- Telemetría Geodésica Oficial POSGAR 2007 / UTM / WMM -->
+  <div class="geodesy-telemetry-bar" id="geodesy-telemetry-bar">
+    <div class="geod-col">
+      <span class="geod-lbl">POSGAR 07 (GK):</span>
+      <strong class="geod-val" id="tele-gk">X: -- m | Y: -- m (Faja --)</strong>
+    </div>
+    <div class="geod-col">
+      <span class="geod-lbl">Sexagesimal (DMS):</span>
+      <strong class="geod-val" id="tele-dms">--° --' --" S | --° --' --" W</strong>
+    </div>
+    <div class="geod-col">
+      <span class="geod-lbl">Altimetría Geodésica:</span>
+      <strong class="geod-val highlight-geo" id="tele-alt">H: -- msnm | N: -- m | h: -- m</strong>
+    </div>
+    <div class="geod-col">
+      <span class="geod-lbl">UTM / Declinación:</span>
+      <strong class="geod-val" id="tele-utm">Zona -- | Decl: --°</strong>
+    </div>
+  </div>
+
+  <!-- HUD Flotante de Trazado de Ducto / Croquis -->
+  <div class="measure-hud-card" id="measure-hud-card" style="display: none;">
+    <div class="mhud-header">
+      <div class="mhud-title">📐 Trazado Preliminar de Ducto / Acceso / Croquis</div>
+      <div class="mhud-actions">
+        <button type="button" class="btn-micro btn-accent" id="btn-profile-from-trace" title="Generar perfil altimétrico longitudinal siguiendo los vértices trazados">📈 Perfil de Traza</button>
+        <button type="button" class="btn-micro" id="btn-clear-measure" title="Borrar traza actual">🗑️ Limpiar</button>
+        <button type="button" class="btn-micro" id="btn-close-measure" title="Cerrar herramienta">✕</button>
+      </div>
+    </div>
+    <div class="mhud-disclaimer">
+      ⚠️ <em>Estimación preliminar sobre imagen satelital y DEM 30 m. No sustituye ingeniería de detalle, relevamiento LiDAR/RTK ni acto de mensura (Ley 26.209).</em>
+    </div>
+    <div class="mhud-stats">
+      <span>Long. Total: <strong id="mhud-dist">0.0 m</strong></span>
+      <span>Azimut Últ. Tramo: <strong id="mhud-azim">--°</strong></span>
+      <span>Rumbo: <strong id="mhud-bearing">--</strong></span>
+      <span>Área Polígono: <strong id="mhud-area">-- ha</strong></span>
+    </div>
+    <div class="mhud-table-wrap">
+      <table class="mhud-table" id="mhud-table">
+        <thead>
+          <tr>
+            <th>Vértice</th>
+            <th>Norte (X POSGAR)</th>
+            <th>Este (Y POSGAR)</th>
+            <th>Tramo</th>
+            <th>Azimut</th>
+          </tr>
+        </thead>
+        <tbody id="mhud-tbody">
+          <tr><td colspan="5" class="mhud-empty">Haz click en el mapa para trazar vértices del ducto o perímetro...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Contenedor del Mapa Leaflet -->
+  <div class="map-viewport-container">
+    <div id="leaflet-map"></div>
+
+    <div class="map-overlay-controls">
+      <div class="layer-toggle-box glass-panel">
+        <span class="toggle-title">Capas Topográficas (DEM Local):</span>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-contours" checked />
+          <span>〰️ Curvas de Nivel (Isolíneas)</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-flow" checked />
+          <span>➡️ Cañadones / Flujo D8</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-water-mask" checked />
+          <span>🌊 Máscara Agua / Río / Costa</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-zones" />
+          <span>🏗️ Zonas de Constructibilidad</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-transect" checked />
+          <span>📐 Perfil / Traza Activa</span>
+        </label>
+
+        <div class="toggle-divider"></div>
+        <span class="toggle-title">Capas Satelitales STAC:</span>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-jrc" checked />
+          <span>💧 JRC Agua 35 años</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-dem" />
+          <span>⛰️ Copernicus DEM Regional</span>
+        </label>
+        <label class="toggle-item">
+          <input type="checkbox" id="layer-graticule" checked />
+          <span>🌐 Cuadrícula Geodésica</span>
+        </label>
+      </div>
+
+      <div class="map-legend glass-panel">
+        <span class="legend-title">Constructibilidad Oil &amp; Gas</span>
+        <div class="env-legend-items" id="dynamic-zone-legend">
+          <div class="env-dot-row"><span class="dot" style="background:#10b981;"></span><span>Plataforma Óptima (≤3%)</span></div>
+          <div class="env-dot-row"><span class="dot" style="background:#f59e0b;"></span><span>Explanación Moderada (3–8%)</span></div>
+          <div class="env-dot-row"><span class="dot" style="background:#38bdf8;"></span><span>Cañadón / Aluvional (D8)</span></div>
+          <div class="env-dot-row"><span class="dot" style="background:#ef4444;"></span><span>Exclusión / Agua / Escarpa</span></div>
+        </div>
+        <div class="toggle-divider"></div>
+        <span class="legend-title">Recurrencia JRC (%)</span>
+        <div class="legend-bar">
+          <span class="color-stop stop-0"></span>
+          <span class="color-stop stop-25"></span>
+          <span class="color-stop stop-50"></span>
+          <span class="color-stop stop-75"></span>
+          <span class="color-stop stop-100"></span>
+        </div>
+        <div class="legend-labels">
+          <span>0% Seco</span>
+          <span>50%</span>
+          <span>100% Agua</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="map-hint" id="map-hint-banner">
+      📍 Modo Evaluar Sitio: Haz click en cualquier punto del mapa para evaluar constructibilidad, riesgo aluvional y HSE
+    </div>
+  </div>
+</div>
+
+<style>
+  .map-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px;
+    height: 100%;
+    min-height: 640px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .presets-bar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 2px;
+  }
+
+  .presets-label {
+    font-size: 0.74rem;
+    color: var(--color-energy-light);
+    font-weight: 700;
+    white-space: nowrap;
+    text-transform: uppercase;
+  }
+
+  .presets-buttons {
+    display: flex;
+    gap: 6px;
+    flex-wrap: nowrap;
+  }
+
+  .preset-btn {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    color: var(--text-main);
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.2s ease;
+    font-family: var(--font-body);
+  }
+
+  .preset-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.22);
+  }
+
+  .preset-btn.active {
+    background: rgba(245, 158, 11, 0.2);
+    border-color: var(--color-energy);
+    color: var(--color-energy-light);
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.25);
+  }
+
+  .controls-bar {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    background: rgba(8, 13, 24, 0.72);
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+    flex-wrap: wrap;
+  }
+
+  .input-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1.25;
+    min-width: 130px;
+  }
+
+  .input-group.medium {
+    flex: 0.9;
+    min-width: 140px;
+  }
+
+  .input-group.small {
+    flex: 0.6;
+    min-width: 88px;
+  }
+
+  .input-group.xsmall {
+    flex: 0.42;
+    min-width: 72px;
+  }
+
+  .input-group label {
+    font-size: 0.69rem;
+    color: var(--text-muted);
+    font-weight: 600;
+    text-transform: uppercase;
+  }
+
+  .input-group input, .input-group select {
+    background: rgba(0, 0, 0, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 7px 10px;
+    color: #ffffff;
+    font-size: 0.81rem;
+    font-family: var(--font-mono);
+    outline: none;
+    transition: border-color 0.2s ease;
+  }
+
+  .input-group select {
+    font-family: var(--font-body);
+    cursor: pointer;
+  }
+
+  .input-group input:focus, .input-group select:focus {
+    border-color: var(--color-energy);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+  }
+
+  #btn-analyze {
+    height: 36px;
+    white-space: nowrap;
+    padding: 0 16px;
+  }
+
+  .topo-toolbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    background: rgba(245, 158, 11, 0.06);
+    border: 1px solid rgba(245, 158, 11, 0.22);
+    border-radius: 10px;
+    flex-wrap: wrap;
+  }
+
+  .mode-switch-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .basemap-switch-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: rgba(8, 13, 24, 0.72);
+    padding: 3px 6px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    flex-wrap: wrap;
+  }
+
+  .basemap-btn {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--text-muted);
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    font-family: var(--font-body);
+  }
+
+  .basemap-btn:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .basemap-btn.active {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: var(--color-energy);
+    color: var(--color-energy-light);
+  }
+
+  .toolbar-label {
+    font-size: 0.71rem;
+    font-weight: 700;
+    color: var(--color-energy-light);
+    text-transform: uppercase;
+    margin-right: 4px;
+  }
+
+  .mode-btn {
+    background: rgba(13, 20, 34, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-muted);
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 0.73rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    font-family: var(--font-body);
+  }
+
+  .mode-btn:hover {
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.25);
+  }
+
+  .mode-btn.active {
+    background: rgba(6, 182, 212, 0.22);
+    border-color: var(--color-hydro);
+    color: #ffffff;
+  }
+
+  .topo-quick-stats {
+    display: flex;
+    gap: 10px;
+    font-size: 0.71rem;
+    color: var(--text-muted);
+    flex-wrap: wrap;
+  }
+
+  .quick-stat strong {
+    color: var(--color-hydro-light);
+    font-family: var(--font-mono);
+  }
+
+  .map-viewport-container {
+    flex: 1;
+    min-height: 460px;
+    border-radius: 12px;
+    overflow: hidden;
+    position: relative;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+  }
+
+  #leaflet-map {
+    width: 100%;
+    height: 100%;
+    min-height: 460px;
+    background: #090e17;
+  }
+
+  .map-overlay-controls {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 1000;
+    pointer-events: none;
+    max-width: 220px;
+  }
+
+  .layer-toggle-box, .map-legend {
+    pointer-events: auto;
+    padding: 9px 12px;
+    background: rgba(8, 13, 24, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 10px;
+    font-size: 0.73rem;
+  }
+
+  .toggle-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.08);
+    margin: 7px 0;
+  }
+
+  .toggle-title, .legend-title {
+    font-weight: 700;
+    color: #ffffff;
+    margin-bottom: 4px;
+    display: block;
+    font-family: var(--font-heading);
+    font-size: 0.73rem;
+  }
+
+  .toggle-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-muted);
+    cursor: pointer;
+    margin-top: 4px;
+    font-size: 0.71rem;
+  }
+
+  .toggle-item:hover {
+    color: #ffffff;
+  }
+
+  .toggle-item input {
+    accent-color: var(--color-energy);
+    cursor: pointer;
+  }
+
+  .env-legend-items {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 4px;
+  }
+
+  .env-dot-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.68rem;
+    color: var(--text-muted);
+  }
+
+  .env-dot-row .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+
+  .legend-bar {
+    height: 7px;
+    width: 100%;
+    border-radius: 4px;
+    background: linear-gradient(to right, #00ffff, #0088ff, #0000ff, #5500aa, #ff0055);
+    margin: 4px 0;
+  }
+
+  .legend-labels {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.64rem;
+    color: var(--text-dim);
+  }
+
+  .map-hint {
+    position: absolute;
+    bottom: 12px;
+    left: 12px;
+    background: rgba(8, 13, 24, 0.90);
+    backdrop-filter: var(--blur-glass);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    z-index: 1000;
+    pointer-events: none;
+  }
+
+  .location-telemetry-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    background: rgba(13, 20, 34, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 8px;
+    font-size: 0.73rem;
+    color: var(--text-muted);
+  }
+
+  .geodesy-telemetry-bar {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 8px;
+    padding: 8px 12px;
+    background: rgba(10, 18, 34, 0.9);
+    border: 1px solid rgba(6, 182, 212, 0.28);
+    border-radius: 9px;
+    font-size: 0.72rem;
+  }
+
+  .geod-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .geod-lbl {
+    font-size: 0.64rem;
+    font-weight: 700;
+    color: var(--color-hydro-light);
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+
+  .geod-val {
+    font-family: var(--font-mono);
+    color: #ffffff;
+    font-size: 0.72rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .highlight-geo {
+    color: var(--color-energy-light);
+  }
+
+  .measure-hud-card {
+    background: rgba(8, 13, 26, 0.95);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    border-radius: 10px;
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+  }
+
+  .mhud-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .mhud-title {
+    font-family: var(--font-heading);
+    font-size: 0.81rem;
+    font-weight: 700;
+    color: var(--color-energy-light);
+    text-transform: uppercase;
+  }
+
+  .mhud-disclaimer {
+    font-size: 0.67rem;
+    color: #fbbf24;
+    background: rgba(245, 158, 11, 0.1);
+    border-left: 2px solid #f59e0b;
+    padding: 3px 6px;
+    border-radius: 3px;
+    line-height: 1.25;
+  }
+
+  .mhud-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .btn-micro {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: var(--text-muted);
+    padding: 3px 8px;
+    border-radius: 5px;
+    font-size: 0.68rem;
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .btn-micro:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.14);
+  }
+
+  .btn-accent {
+    background: rgba(6, 182, 212, 0.18);
+    border-color: rgba(6, 182, 212, 0.45);
+    color: var(--color-hydro-light);
+  }
+
+  .mhud-stats {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    padding-bottom: 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+
+  .mhud-stats strong {
+    color: #ffffff;
+    font-family: var(--font-mono);
+  }
+
+  .mhud-table-wrap {
+    max-height: 120px;
+    overflow-y: auto;
+  }
+
+  .mhud-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.68rem;
+    font-family: var(--font-mono);
+  }
+
+  .mhud-table th {
+    text-align: left;
+    color: var(--text-dim);
+    padding: 3px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .mhud-table td {
+    padding: 3px 6px;
+    color: var(--text-main);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+  }
+
+  .mhud-empty {
+    text-align: center;
+    color: var(--text-dim);
+    padding: 8px 0;
+    font-style: italic;
+  }
+
+  .loc-badge {
+    font-weight: 700;
+    color: var(--color-energy-light);
+    white-space: nowrap;
+  }
+
+  .loc-text {
+    color: #e2e8f0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>
