@@ -9,6 +9,7 @@ from ..schemas import (
     GeomorphologyMetrics,
     TopographicAnalysisData,
 )
+from ..domain.constants import EnvironmentType, WATER_BODY_ENVIRONMENTS
 from .geodesy_engine import compute_geodetic_summary
 
 STANDARD_PAD_FOOTPRINT_M2 = 14400.0  # Well pad estándar 120 m x 120 m
@@ -447,23 +448,20 @@ def _classify_constructibility_zones(
     return zone_grid, zone_buckets, zone_meta
 
 
-def build_topographic_analysis(
+_NEIGHBORS_8 = [
+    (-1, 0), (1, 0), (0, -1), (0, 1),
+    (-1, -1), (-1, 1), (1, -1), (1, 1),
+]
+
+
+def _resolve_dem_grid_and_coords(
     lat: float,
     lon: float,
     stac_data: Dict[str, Any],
-    area_ha: float = 25.0,
-) -> TopographicAnalysisData:
-    """
-    Construye el estudio topográfico, geotécnico, de escurrimiento D8,
-    corte/relleno estimado y zonificación de constructibilidad Oil & Gas.
-    """
+    area_ha: float,
+) -> Tuple[List[float], List[float], List[List[float]], int, float, float, float, float]:
     bbox = stac_data.get("bbox")
     z_grid_raw = stac_data.get("elevation_grid_17")
-    hydro_env = stac_data.get("hydro_env") or {}
-    env_type = str(hydro_env.get("environment_type", "terreno_continental"))
-    water_mask = hydro_env.get("water_mask_grid") or [[0 for _ in range(17)] for _ in range(17)]
-    depression_score = float(stac_data.get("relative_depression_score", 0.25))
-
     grid_n = len(z_grid_raw) if isinstance(z_grid_raw, list) and z_grid_raw else 17
 
     if isinstance(bbox, list) and len(bbox) == 4:
@@ -474,14 +472,8 @@ def build_topographic_analysis(
         deg_lon = half_side_km / (111.32 * max(0.2, math.cos(math.radians(lat))))
         min_lon, min_lat, max_lon, max_lat = lon - deg_lon, lat - deg_lat, lon + deg_lon, lat + deg_lat
 
-    lats = [
-        round(min_lat + (max_lat - min_lat) * (r + 0.5) / grid_n, 6)
-        for r in range(grid_n)
-    ]
-    lons = [
-        round(min_lon + (max_lon - min_lon) * (c + 0.5) / grid_n, 6)
-        for c in range(grid_n)
-    ]
+    lats = [round(min_lat + (max_lat - min_lat) * (r + 0.5) / grid_n, 6) for r in range(grid_n)]
+    lons = [round(min_lon + (max_lon - min_lon) * (c + 0.5) / grid_n, 6) for c in range(grid_n)]
 
     if isinstance(z_grid_raw, list) and len(z_grid_raw) == grid_n and len(z_grid_raw[0]) == grid_n:
         z_grid = [[round(float(v), 2) for v in row] for row in z_grid_raw]
@@ -489,67 +481,70 @@ def build_topographic_analysis(
         elev = float(stac_data.get("elevation_m", 0.0))
         z_grid = [[round(elev, 2) for _ in range(grid_n)] for _ in range(grid_n)]
 
-    z_flat = [v for row in z_grid for v in row]
-    z_min = round(min(z_flat), 2)
-    z_max = round(max(z_flat), 2)
-    z_mean = round(sum(z_flat) / len(z_flat), 2)
-    relief_amp = round(z_max - z_min, 2)
-
     cell_dy_m = max(10.0, ((max_lat - min_lat) / grid_n) * 111320.0)
-    cell_dx_m = max(
-        10.0,
-        ((max_lon - min_lon) / grid_n) * 111320.0 * max(0.2, math.cos(math.radians(lat))),
-    )
+    cell_dx_m = max(10.0, ((max_lon - min_lon) / grid_n) * 111320.0 * max(0.2, math.cos(math.radians(lat))))
     step_lat_deg = (max_lat - min_lat) / grid_n
     step_lon_deg = (max_lon - min_lon) / grid_n
+    return lats, lons, z_grid, grid_n, cell_dx_m, cell_dy_m, step_lat_deg, step_lon_deg
 
-    flow_vectors: List[FlowVector] = []
-    slopes_pct_list: List[float] = []
-    aspect_sin_sum = 0.0
-    aspect_cos_sum = 0.0
-    tri_diffs: List[float] = []
 
+def _compute_d8_inflow_accumulation(
+    z_grid: List[List[float]], cell_dx_m: float, cell_dy_m: float
+) -> List[List[int]]:
+    grid_n = len(z_grid)
     inflow_count = [[1 for _ in range(grid_n)] for _ in range(grid_n)]
     cells_sorted = sorted(
         [(z_grid[r][c], r, c) for r in range(grid_n) for c in range(grid_n)],
         reverse=True,
     )
-    neighbors_offset = [
-        (-1, 0), (1, 0), (0, -1), (0, 1),
-        (-1, -1), (-1, 1), (1, -1), (1, 1),
-    ]
-
     for z_val, r, c in cells_sorted:
         best_drop = 0.0
         best_nr, best_nc = -1, -1
-        for dr, dc in neighbors_offset:
+        for dr, dc in _NEIGHBORS_8:
             nr, nc = r + dr, c + dc
             if 0 <= nr < grid_n and 0 <= nc < grid_n:
                 dist = math.hypot(dr * cell_dy_m, dc * cell_dx_m)
                 drop = (z_val - z_grid[nr][nc]) / dist
                 if drop > best_drop:
-                    best_drop = drop
-                    best_nr, best_nc = nr, nc
+                    best_drop, best_nr, best_nc = drop, nr, nc
         if best_nr != -1:
             inflow_count[best_nr][best_nc] += inflow_count[r][c]
+    return inflow_count
+
+
+def _compute_surface_derivatives_and_flow(
+    z_grid: List[List[float]],
+    lats: List[float],
+    lons: List[float],
+    water_mask: List[List[int]],
+    inflow_count: List[List[int]],
+    cell_dx_m: float,
+    cell_dy_m: float,
+    step_lat_deg: float,
+    step_lon_deg: float,
+    z_min: float,
+    relief_amp: float,
+) -> Tuple[List[FlowVector], float, float, float, float, str]:
+    grid_n = len(z_grid)
+    flow_vectors: List[FlowVector] = []
+    slopes_pct_list: List[float] = []
+    tri_diffs: List[float] = []
+    aspect_sin_sum = 0.0
+    aspect_cos_sum = 0.0
 
     for r in range(1, grid_n - 1):
         for c in range(1, grid_n - 1):
             dz_dx = (z_grid[r][c + 1] - z_grid[r][c - 1]) / (2.0 * cell_dx_m)
             dz_dy = (z_grid[r + 1][c] - z_grid[r - 1][c]) / (2.0 * cell_dy_m)
-
             grad_mag = math.hypot(dz_dx, dz_dy)
             local_slope_pct = grad_mag * 100.0
             slopes_pct_list.append(local_slope_pct)
 
-            nb_vals = [z_grid[r + dr][c + dc] for dr, dc in neighbors_offset]
-            tri_diffs.append(
-                math.sqrt(sum((z_grid[r][c] - nv) ** 2 for nv in nb_vals) / 8.0)
-            )
+            nb_vals = [z_grid[r + dr][c + dc] for dr, dc in _NEIGHBORS_8]
+            tri_diffs.append(math.sqrt(sum((z_grid[r][c] - nv) ** 2 for nv in nb_vals) / 8.0))
 
-            fx, fy = -dz_dx, -dz_dy
             if grad_mag > 1e-5:
-                azimuth = (math.degrees(math.atan2(fx, fy)) + 360.0) % 360.0
+                azimuth = (math.degrees(math.atan2(-dz_dx, -dz_dy)) + 360.0) % 360.0
                 aspect_sin_sum += math.sin(math.radians(azimuth))
                 aspect_cos_sum += math.cos(math.radians(azimuth))
             else:
@@ -559,17 +554,12 @@ def build_topographic_analysis(
                 wm = water_mask[r][c] if r < len(water_mask) and c < len(water_mask[r]) else 0
                 if wm == 2 and local_slope_pct < 0.05:
                     continue
-                vec_scale = 0.85
                 ux = math.sin(math.radians(azimuth))
                 uy = math.cos(math.radians(azimuth))
-                dlat_arrow = step_lat_deg * 1.35 * uy * vec_scale
-                dlon_arrow = step_lon_deg * 1.35 * ux * vec_scale
-
+                dlat_arrow = step_lat_deg * 1.35 * uy * 0.85
+                dlon_arrow = step_lon_deg * 1.35 * ux * 0.85
                 acc_cells = inflow_count[r][c]
-                is_concentration = acc_cells >= 6 or (
-                    relief_amp > 0.2 and z_grid[r][c] < (z_min + relief_amp * 0.28)
-                )
-
+                is_conc = acc_cells >= 6 or (relief_amp > 0.2 and z_grid[r][c] < (z_min + relief_amp * 0.28))
                 flow_vectors.append(
                     FlowVector(
                         lat=lats[r],
@@ -579,59 +569,43 @@ def build_topographic_analysis(
                         azimuth_deg=round(azimuth, 1),
                         slope_pct=round(local_slope_pct, 2),
                         flow_accumulation=acc_cells,
-                        is_drainage_channel=is_concentration,
+                        is_drainage_channel=is_conc,
                     )
                 )
 
     mean_slope_pct = round(sum(slopes_pct_list) / max(1, len(slopes_pct_list)), 2)
     max_slope_pct = round(max(slopes_pct_list) if slopes_pct_list else 0.0, 2)
     tri_mean = round(sum(tri_diffs) / max(1, len(tri_diffs)), 2)
-    real_slope_deg = math.degrees(math.atan(mean_slope_pct / 100.0))
-
     if abs(aspect_sin_sum) < 1e-9 and abs(aspect_cos_sum) < 1e-9:
         mean_aspect_deg = 0.0
     else:
-        mean_aspect_deg = round(
-            (math.degrees(math.atan2(aspect_sin_sum, aspect_cos_sum)) + 360.0) % 360.0, 1
-        )
+        mean_aspect_deg = round((math.degrees(math.atan2(aspect_sin_sum, aspect_cos_sum)) + 360.0) % 360.0, 1)
     aspect_cardinal = _cardinal_from_azimuth(mean_aspect_deg, mean_slope_pct)
+    return flow_vectors, mean_slope_pct, max_slope_pct, tri_mean, mean_aspect_deg, aspect_cardinal
 
-    reg_info = _derive_landscape_metadata(
-        stac_data=stac_data,
-        mean_slope_pct=mean_slope_pct,
-        relief_amp=relief_amp,
-        z_max=z_max,
-        z_mean=z_mean,
-        depression_score=depression_score,
-    )
-    base_wt = reg_info["base_water_table_m"]
-    water_table_base_msnm = z_mean - base_wt
 
-    contours = _marching_squares_contours(
-        lats, lons, z_grid, interval=reg_info["contour_interval_m"]
-    )
-
-    mid = grid_n // 2
-    center_z = z_grid[mid][mid]
+def _compute_topographic_indices(
+    env_type: str,
+    center_z: float,
+    center_acc: int,
+    cell_dx_m: float,
+    z_mean: float,
+    relief_amp: float,
+    mean_slope_pct: float,
+    depression_score: float,
+) -> Tuple[float, str, float, str, float, str]:
     tpi_val = round(center_z - z_mean, 2)
     tpi_norm = tpi_val / max(0.35, relief_amp * 0.5)
-    is_water_body = env_type in (
-        "oceano_mar_abierto",
-        "cuerpo_agua_abierto",
-        "cauce_fluvial_rio",
-        "laguna_cuerpo_agua",
-    )
-    is_steep_serrano = env_type == "relieve_serrano_escarpado"
+    is_water_body = env_type in WATER_BODY_ENVIRONMENTS
+    is_steep_serrano = env_type == EnvironmentType.RELIEVE_SERRANO_ESCARPADO.value
 
     if is_water_body:
         tpi_label = "Superficie Hidrostática / Espejo Base"
     elif is_steep_serrano:
-        if tpi_norm > 0.25:
-            tpi_label = "Cresta / Barda superior (acceso crítico)"
-        elif tpi_norm > -0.30:
-            tpi_label = "Ladera escarpada / Riesgo de talud"
-        else:
-            tpi_label = "Cañadón / Quebrada colectora aluvional"
+        tpi_label = (
+            "Cresta / Barda superior (acceso crítico)" if tpi_norm > 0.25
+            else ("Ladera escarpada / Riesgo de talud" if tpi_norm > -0.30 else "Cañadón / Quebrada colectora aluvional")
+        )
     elif tpi_norm > 0.35:
         tpi_label = "Meseta / Loma convexa (favorable para pad)"
     elif tpi_norm > -0.25:
@@ -641,7 +615,7 @@ def build_topographic_analysis(
     else:
         tpi_label = "Depresión / Bajo inundable (evitar pad)"
 
-    center_acc = inflow_count[mid][mid]
+    real_slope_deg = math.degrees(math.atan(mean_slope_pct / 100.0))
     specific_catchment_m = max(30.0, center_acc * cell_dx_m * (1.0 + depression_score * 3.5))
     tan_beta = max(0.0004, math.tan(math.radians(max(0.02, real_slope_deg))))
     twi_val = round(math.log(specific_catchment_m / tan_beta), 2)
@@ -657,18 +631,17 @@ def build_topographic_analysis(
     else:
         twi_label = "Bajo (<8.0) · Drenaje rápido (vigilar socavación en taludes)"
 
-    slope_length_m = 120.0
     m_exp = 0.5 if mean_slope_pct >= 3.0 else (0.4 if mean_slope_pct >= 1.0 else 0.25)
     theta_rad = math.atan(mean_slope_pct / 100.0)
     ls_factor = round(
-        ((slope_length_m / 22.13) ** m_exp)
+        ((120.0 / 22.13) ** m_exp)
         * (65.41 * (math.sin(theta_rad) ** 2) + 4.56 * math.sin(theta_rad) + 0.065),
         2,
     )
 
     if is_water_body:
         erosion_label = "Dinámica Fluvial / Marina (riesgo de socavación en cruces)"
-    elif env_type == "area_urbana":
+    elif env_type == EnvironmentType.AREA_URBANA.value:
         erosion_label = "Superficie Impermeable Urbana (escorrentía pluvial)"
     elif is_steep_serrano or ls_factor >= 2.5 or mean_slope_pct >= 7.0:
         erosion_label = "Crítico (Alta energía erosiva / inestabilidad de zanjas y taludes)"
@@ -679,8 +652,182 @@ def build_topographic_analysis(
     else:
         erosion_label = "Bajo (Baja energía de arrastre; vigilar sedimentación)"
 
-    cut_fill_m3, grading_label = _estimate_cut_fill(env_type, z_grid, STANDARD_PAD_FOOTPRINT_M2)
+    return tpi_val, tpi_label, twi_val, twi_label, ls_factor, erosion_label
 
+
+def _summarize_terrain_zones(
+    zone_buckets: Dict[str, List[float]],
+    zone_meta: List[Tuple[str, str, str, str]],
+    grid_n: int,
+    area_ha: float,
+    z_mean: float,
+) -> List[TerrainZoneStat]:
+    total_cells = float(grid_n * grid_n)
+    stats: List[TerrainZoneStat] = []
+    for zk, zlabel, zcolor, zdesc in zone_meta:
+        vals = zone_buckets[zk]
+        pct = round((len(vals) / total_cells) * 100.0, 1)
+        stats.append(
+            TerrainZoneStat(
+                zone_id=zk,
+                zone_name=zlabel,
+                percentage=pct,
+                area_ha=round((pct / 100.0) * area_ha, 1),
+                mean_elevation_m=(round(sum(vals) / len(vals), 2) if vals else z_mean),
+                color_hex=zcolor,
+                engineering_use=zdesc,
+            )
+        )
+    return stats
+
+
+def _build_profile_from_indices(
+    profile_id: str,
+    title: str,
+    coords_rc: List[Tuple[int, int]],
+    lat: float,
+    lats: List[float],
+    lons: List[float],
+    z_grid: List[List[float]],
+    zone_grid: List[List[str]],
+    water_mask: List[List[int]],
+    base_wt: float,
+    water_table_base_msnm: float,
+    z_mean: float,
+) -> ElevationProfile:
+    pts: List[ProfilePoint] = []
+    cum_dist = 0.0
+    prev_lat: float | None = None
+    prev_lon: float | None = None
+    prev_z: float | None = None
+    max_local_s = 0.0
+
+    for r, c in coords_rc:
+        plat, plon, pz, pzone = lats[r], lons[c], z_grid[r][c], zone_grid[r][c]
+        wm_pt = water_mask[r][c] if r < len(water_mask) and c < len(water_mask[r]) else 0
+        if base_wt <= 0.0 or wm_pt == 2:
+            wt_msnm, wt_depth = round(pz, 2), 0.0
+        else:
+            wt_msnm = round(water_table_base_msnm + (pz - z_mean) * 0.35, 2)
+            wt_depth = round(max(0.0, pz - wt_msnm), 2)
+
+        if prev_lat is not None and prev_lon is not None and prev_z is not None:
+            d_m = math.hypot(
+                (plat - prev_lat) * 111320.0,
+                (plon - prev_lon) * 111320.0 * max(0.2, math.cos(math.radians(lat))),
+            )
+            cum_dist += d_m
+            local_s = round(abs(pz - prev_z) / max(1.0, d_m) * 100.0, 2)
+            max_local_s = max(max_local_s, local_s)
+        else:
+            local_s = 0.0
+
+        pts.append(
+            ProfilePoint(
+                distance_m=round(cum_dist, 1),
+                lat=plat,
+                lon=plon,
+                elevation_m=pz,
+                water_table_msnm=wt_msnm,
+                water_table_depth_m=wt_depth,
+                slope_local_pct=local_s,
+                zone_id=pzone,
+            )
+        )
+        prev_lat, prev_lon, prev_z = plat, plon, pz
+
+    p_elevs = [p.elevation_m for p in pts]
+    p_min, p_max = min(p_elevs), max(p_elevs)
+    return ElevationProfile(
+        profile_id=profile_id,
+        title=title,
+        total_distance_m=round(cum_dist, 1),
+        min_elevation_m=p_min,
+        max_elevation_m=p_max,
+        relief_delta_m=round(p_max - p_min, 2),
+        avg_slope_pct=round(((p_max - p_min) / max(1.0, cum_dist)) * 100.0, 2),
+        max_slope_pct=round(max_local_s, 2),
+        points=pts,
+    )
+
+
+def _build_elevation_profiles(
+    lat: float,
+    lats: List[float],
+    lons: List[float],
+    z_grid: List[List[float]],
+    zone_grid: List[List[str]],
+    water_mask: List[List[int]],
+    base_wt: float,
+    water_table_base_msnm: float,
+    z_mean: float,
+) -> List[ElevationProfile]:
+    grid_n = len(z_grid)
+    mid = grid_n // 2
+    specs = [
+        ("north_south", "Corte Norte → Sur (N-S)", [(grid_n - 1 - i, mid) for i in range(grid_n)]),
+        ("west_east", "Corte Oeste → Este (O-E)", [(mid, i) for i in range(grid_n)]),
+        ("drainage_axis", "Eje Aluvional Diagonal (NO-SE)", [(grid_n - 1 - i, i) for i in range(grid_n)]),
+    ]
+    return [
+        _build_profile_from_indices(
+            pid, title, coords, lat, lats, lons, z_grid, zone_grid, water_mask,
+            base_wt, water_table_base_msnm, z_mean,
+        )
+        for pid, title, coords in specs
+    ]
+
+
+def build_topographic_analysis(
+    lat: float,
+    lon: float,
+    stac_data: Dict[str, Any],
+    area_ha: float = 25.0,
+) -> TopographicAnalysisData:
+    """
+    Construye el estudio topográfico, geotécnico, de escurrimiento D8,
+    corte/relleno estimado y zonificación de constructibilidad Oil & Gas.
+    """
+    hydro_env = stac_data.get("hydro_env") or {}
+    env_type = str(hydro_env.get("environment_type", EnvironmentType.TERRENO_CONTINENTAL.value))
+    water_mask = hydro_env.get("water_mask_grid") or [[0 for _ in range(17)] for _ in range(17)]
+    depression_score = float(stac_data.get("relative_depression_score", 0.25))
+
+    lats, lons, z_grid, grid_n, cell_dx_m, cell_dy_m, step_lat_deg, step_lon_deg = (
+        _resolve_dem_grid_and_coords(lat, lon, stac_data, area_ha)
+    )
+    z_flat = [v for row in z_grid for v in row]
+    z_min, z_max = round(min(z_flat), 2), round(max(z_flat), 2)
+    z_mean = round(sum(z_flat) / len(z_flat), 2)
+    relief_amp = round(z_max - z_min, 2)
+
+    inflow_count = _compute_d8_inflow_accumulation(z_grid, cell_dx_m, cell_dy_m)
+    flow_vectors, mean_slope_pct, max_slope_pct, tri_mean, mean_aspect_deg, aspect_cardinal = (
+        _compute_surface_derivatives_and_flow(
+            z_grid, lats, lons, water_mask, inflow_count,
+            cell_dx_m, cell_dy_m, step_lat_deg, step_lon_deg, z_min, relief_amp,
+        )
+    )
+
+    reg_info = _derive_landscape_metadata(
+        stac_data=stac_data,
+        mean_slope_pct=mean_slope_pct,
+        relief_amp=relief_amp,
+        z_max=z_max,
+        z_mean=z_mean,
+        depression_score=depression_score,
+    )
+    base_wt = reg_info["base_water_table_m"]
+    water_table_base_msnm = z_mean - base_wt
+    contours = _marching_squares_contours(lats, lons, z_grid, interval=reg_info["contour_interval_m"])
+
+    mid = grid_n // 2
+    center_z = z_grid[mid][mid]
+    tpi_val, tpi_label, twi_val, twi_label, ls_factor, erosion_label = _compute_topographic_indices(
+        env_type, center_z, inflow_count[mid][mid], cell_dx_m,
+        z_mean, relief_amp, mean_slope_pct, depression_score,
+    )
+    cut_fill_m3, grading_label = _estimate_cut_fill(env_type, z_grid, STANDARD_PAD_FOOTPRINT_M2)
     zone_grid, zone_buckets, zone_meta = _classify_constructibility_zones(
         env_type=env_type,
         z_grid=z_grid,
@@ -689,107 +836,16 @@ def build_topographic_analysis(
         cell_dx_m=cell_dx_m,
         cell_dy_m=cell_dy_m,
     )
-
-    total_cells = float(grid_n * grid_n)
-    terrain_zones: List[TerrainZoneStat] = []
-    for zk, zlabel, zcolor, zdesc in zone_meta:
-        vals = zone_buckets[zk]
-        pct = round((len(vals) / total_cells) * 100.0, 1)
-        ha_est = round((pct / 100.0) * area_ha, 1)
-        mean_z_zone = round(sum(vals) / len(vals), 2) if vals else z_mean
-        terrain_zones.append(
-            TerrainZoneStat(
-                zone_id=zk,
-                zone_name=zlabel,
-                percentage=pct,
-                area_ha=ha_est,
-                mean_elevation_m=mean_z_zone,
-                color_hex=zcolor,
-                engineering_use=zdesc,
-            )
-        )
-
-    def _build_profile_from_indices(
-        profile_id: str,
-        title: str,
-        coords_rc: List[Tuple[int, int]],
-    ) -> ElevationProfile:
-        pts: List[ProfilePoint] = []
-        cum_dist = 0.0
-        prev_lat, prev_lon, prev_z = None, None, None
-        max_local_s = 0.0
-
-        for r, c in coords_rc:
-            plat = lats[r]
-            plon = lons[c]
-            pz = z_grid[r][c]
-            pzone = zone_grid[r][c]
-            wm_pt = water_mask[r][c] if r < len(water_mask) and c < len(water_mask[r]) else 0
-            if base_wt <= 0.0 or wm_pt == 2:
-                wt_msnm = round(pz, 2)
-                wt_depth = 0.0
-            else:
-                wt_msnm = round(water_table_base_msnm + (pz - z_mean) * 0.35, 2)
-                wt_depth = round(max(0.0, pz - wt_msnm), 2)
-
-            if prev_lat is not None and prev_lon is not None and prev_z is not None:
-                d_m = math.hypot(
-                    (plat - prev_lat) * 111320.0,
-                    (plon - prev_lon) * 111320.0 * max(0.2, math.cos(math.radians(lat))),
-                )
-                cum_dist += d_m
-                local_s = round(abs(pz - prev_z) / max(1.0, d_m) * 100.0, 2)
-                max_local_s = max(max_local_s, local_s)
-            else:
-                local_s = 0.0
-
-            pts.append(
-                ProfilePoint(
-                    distance_m=round(cum_dist, 1),
-                    lat=plat,
-                    lon=plon,
-                    elevation_m=pz,
-                    water_table_msnm=wt_msnm,
-                    water_table_depth_m=wt_depth,
-                    slope_local_pct=local_s,
-                    zone_id=pzone,
-                )
-            )
-            prev_lat, prev_lon, prev_z = plat, plon, pz
-
-        p_elevs = [p.elevation_m for p in pts]
-        p_min = min(p_elevs)
-        p_max = max(p_elevs)
-        avg_s = round(((p_max - p_min) / max(1.0, cum_dist)) * 100.0, 2)
-
-        return ElevationProfile(
-            profile_id=profile_id,
-            title=title,
-            total_distance_m=round(cum_dist, 1),
-            min_elevation_m=p_min,
-            max_elevation_m=p_max,
-            relief_delta_m=round(p_max - p_min, 2),
-            avg_slope_pct=avg_s,
-            max_slope_pct=round(max_local_s, 2),
-            points=pts,
-        )
-
-    ns_rc = [(grid_n - 1 - i, mid) for i in range(grid_n)]
-    we_rc = [(mid, i) for i in range(grid_n)]
-    diag_rc = [(grid_n - 1 - i, i) for i in range(grid_n)]
-
-    profiles = [
-        _build_profile_from_indices("north_south", "Corte Norte → Sur (N-S)", ns_rc),
-        _build_profile_from_indices("west_east", "Corte Oeste → Este (O-E)", we_rc),
-        _build_profile_from_indices("drainage_axis", "Eje Aluvional Diagonal (NO-SE)", diag_rc),
-    ]
+    terrain_zones = _summarize_terrain_zones(zone_buckets, zone_meta, grid_n, area_ha, z_mean)
+    profiles = _build_elevation_profiles(
+        lat, lats, lons, z_grid, zone_grid, water_mask, base_wt, water_table_base_msnm, z_mean
+    )
 
     est_wt_center = (
         0.0
         if (base_wt <= 0.0 or (water_mask[mid][mid] == 2))
         else round(max(0.15, base_wt + (center_z - z_mean) * 0.4), 2)
     )
-
     geomorphology = GeomorphologyMetrics(
         region_geomorphology=reg_info["region"],
         geotechnical_substrate=reg_info["geotechnical_substrate"],
@@ -814,9 +870,6 @@ def build_topographic_analysis(
         estimated_cut_fill_m3=cut_fill_m3,
         grading_complexity_label=grading_label,
     )
-
-    geodesy_info = compute_geodetic_summary(lat, lon, elevation_m=center_z)
-
     return TopographicAnalysisData(
         grid_lats=lats,
         grid_lons=lons,
@@ -828,5 +881,5 @@ def build_topographic_analysis(
         contours=contours,
         flow_vectors=flow_vectors,
         elevation_profiles=profiles,
-        geodesy=geodesy_info,
+        geodesy=compute_geodetic_summary(lat, lon, elevation_m=center_z),
     )

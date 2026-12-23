@@ -1,15 +1,17 @@
-import math
-import time
 import logging
-from ..schemas import AnalyzeRequest, GeospatialState, AgentExecutionTrace
+import math
+from typing import Any, Dict, Tuple
+
+from ..schemas import AnalyzeRequest, GeospatialState
+from ..services.geodesy_engine import detect_hydrocarbon_basin
 from ..services.planetary_stac import query_planetary_stac
 from ..services.topography_engine import build_topographic_analysis
-from ..services.geodesy_engine import detect_hydrocarbon_basin
+from .base import BaseAnalysisAgent
 
 logger = logging.getLogger(__name__)
 
 
-class GeoExtractorAgent:
+class GeoExtractorAgent(BaseAnalysisAgent):
     """
     Agente 1: Ingesta Geoespacial, Teledetección SWIR/SAR y Modelado Topográfico.
     Consulta Microsoft Planetary Computer STAC (Copernicus DEM 30m, JRC GSW, ESA WorldCover 10m,
@@ -17,13 +19,31 @@ class GeoExtractorAgent:
     hidrocarburífera, derivadas DEM y movimiento de suelos preliminar.
     """
 
+    agent_id = "agent_1_geo_extractor"
+
     def __init__(self):
         self.name = "GeoExtractorAgent (STAC + DEM + SWIR/SAR)"
 
-    async def execute(
-        self, request: AnalyzeRequest
-    ) -> tuple[GeospatialState, AgentExecutionTrace]:
-        start_time = time.perf_counter()
+    @staticmethod
+    def _build_highlights(basin: str, state: GeospatialState) -> Dict[str, Any]:
+        geom = state.topography.geomorphology
+        dist_txt = (
+            f" (agua a {state.water_distance_m:.0f} m)"
+            if state.water_distance_m is not None
+            else ""
+        )
+        return {
+            "cuenca": basin,
+            "ubicacion": state.location_label,
+            "entorno_detectado": f"{state.environment_label}{dist_txt}",
+            "cota_msnm": f"{state.elevation_m} m (Δ {geom.relief_amplitude_m} m)",
+            "pendiente": f"{state.slope_deg}° ({state.slope_pct}%)",
+            "corte_relleno": f"{int(geom.estimated_cut_fill_m3):,} m³",
+            "espectro_s2": f"NDVI {state.sentinel2_ndvi:+.2f} / SWIR {state.sentinel2_swir_ratio:.2f}",
+            "jrc_agua_pct": f"{state.jrc_occurrence_pct}% ({state.jrc_seasonality})",
+        }
+
+    async def _run(self, request: AnalyzeRequest) -> Tuple[GeospatialState, Dict[str, Any]]:
         area_ha = request.area_ha or 25.0
         basin = detect_hydrocarbon_basin(request.lat, request.lon)
         logger.info(
@@ -80,28 +100,4 @@ class GeoExtractorAgent:
             tile_layers=stac_data["tile_layers"],
             topography=topo_data,
         )
-
-        elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-        dist_txt = (
-            f" (agua a {state.water_distance_m:.0f} m)"
-            if state.water_distance_m is not None
-            else ""
-        )
-        trace = AgentExecutionTrace(
-            agent_id="agent_1_geo_extractor",
-            agent_name=self.name,
-            status="completed",
-            duration_ms=elapsed_ms,
-            highlights={
-                "cuenca": basin,
-                "ubicacion": loc_label,
-                "entorno_detectado": f"{state.environment_label}{dist_txt}",
-                "cota_msnm": f"{state.elevation_m} m (Δ {topo_data.geomorphology.relief_amplitude_m} m)",
-                "pendiente": f"{state.slope_deg}° ({state.slope_pct}%)",
-                "corte_relleno": f"{int(topo_data.geomorphology.estimated_cut_fill_m3):,} m³",
-                "espectro_s2": f"NDVI {state.sentinel2_ndvi:+.2f} / SWIR {state.sentinel2_swir_ratio:.2f}",
-                "jrc_agua_pct": f"{state.jrc_occurrence_pct}% ({state.jrc_seasonality})",
-            },
-        )
-
-        return state, trace
+        return state, self._build_highlights(basin, state)
